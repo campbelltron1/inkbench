@@ -48,13 +48,13 @@ def registered() -> dict[str, list[str]]:
 
 
 @contextmanager
-def _locked(directory: Path):
+def _locked(directory: Path, *, shared: bool = False):
     import fcntl
 
     directory.mkdir(parents=True, exist_ok=True)
     fd = os.open(directory, os.O_RDONLY)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        fcntl.flock(fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
         yield
     finally:
         os.close(fd)
@@ -192,25 +192,43 @@ def _build(name: str, members: Sequence[str], bench_names: Optional[Sequence[str
     return {"maps": made, "skipped": skipped}
 
 
+def _map_lock(name: str) -> Path:
+    if name in {"", ".", ".."} or "/" in name or "\0" in name:
+        raise EnsembleNameError("A reader or ensemble name must be a single filename component")
+    return paths.preds() / ".ensemble-map-locks" / name
+
+
+def _alias(lock: Path, other: str) -> bool:
+    if other in {"", ".", ".."} or "/" in other or "\0" in other:
+        return False
+    alias = lock.with_name(other)
+    return alias.exists() and alias.samefile(lock)
+
+
+@contextmanager
+def reader_map_lock(name: str):
+    """Allow prediction workers on different inputs, but exclude ensemble builds of this name."""
+    maps = _map_lock(name)
+    with _locked(maps, shared=True):
+        for other in registered():
+            if _alias(maps, other):
+                raise EnsembleNameError(f"Reader {name!r} uses a map path reserved by ensemble {other!r}")
+        yield
+
+
 @contextmanager
 def _lock_outputs(name: str):
-    if not name or name in {".", ".."} or "/" in name or "\0" in name:
-        raise EnsembleNameError("An ensemble name must be a single filename component")
     # Let each filesystem determine which spellings collide. Keep these
     # directories so waiters and future builds always lock the same inode.
     scores = paths.results() / ".ensemble-score-locks" / name
-    maps = paths.preds() / ".ensemble-map-locks" / name
+    maps = _map_lock(name)
     with _locked(scores), _locked(maps):
         registry = registered()
         # A map-only build may have no scores yet, and the two volumes can
         # have different case rules. Check registered names on both.
         for other in registry.keys() - {name}:
-            if other in {"", ".", ".."} or "/" in other or "\0" in other:
-                continue
-            for lock in (scores, maps):
-                alias = lock.with_name(other)
-                if alias.exists() and alias.samefile(lock):
-                    raise EnsembleNameError(f"{name!r} aliases existing output for ensemble {other!r}")
+            if _alias(scores, other) or _alias(maps, other):
+                raise EnsembleNameError(f"{name!r} aliases existing output for ensemble {other!r}")
         yield registry.get(name)
 
 

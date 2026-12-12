@@ -26,6 +26,7 @@ from typing import Optional, Sequence
 import numpy as np
 
 from . import paths
+from .ensemble import reader_map_lock
 from .inputs import Input
 from .metrics import to_reference_u8
 
@@ -146,7 +147,8 @@ def _worker(rank: int, device: str, my_inputs: list, results, readers: Sequence[
         for name, (spec, files) in specs.items():
             t0 = time.time()
             try:
-                recs = sweep.run_reader(spec, files)
+                with reader_map_lock(spec.name):
+                    recs = sweep.run_reader(spec, files)
                 results.put(("ok", dict(input=inp.key, reader=name, maps=len(recs), seconds=round(time.time() - t0, 1),
                                         skipped=[r.skipped for r in recs if r.skipped])))
             except Exception:
@@ -165,6 +167,11 @@ def run(inputs: Sequence[Input], readers: Sequence[ReaderRef], gpus: Sequence[st
     if not todo:
         LOG.info("all predictions present")
         return []
+    # Check every reader before dispatch. Workers recheck under the same
+    # lock because an ensemble can claim a name after planning.
+    for spec in specs:
+        with reader_map_lock(spec.name):
+            pass
     todo.sort(key=lambda i: -_surface_bytes(i))
     n = max(1, min(len(gpus), len(todo)))
     shares = [todo[k::n] for k in range(n)]
