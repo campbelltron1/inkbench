@@ -158,3 +158,70 @@ def test_ensemble_respects_output_filesystem_names(root, kind, name):
         for path, data in before.items():
             if path != Path("ensembles.json"):
                 assert (results / path).read_bytes() == data
+
+
+@pytest.mark.parametrize("artifact", [
+    "preds/PHerc1447/w060/ink/other/raw/reading/d+00.tif",
+    "scores/p1447/other.json",
+    "blocks/p1447/other.npz",
+    "scores/p0841/other.json",
+    "blocks/p0841/other.npz",
+    "preds/PHerc0841/w00/ink/other/raw/reading/d+00.tif",
+    "preds/PHerc0139/w047/crop_0_0/ink/other/raw/reading/d+00.tif",
+])
+def test_ensemble_rejects_unregistered_outputs(root, artifact):
+    results = root / "results"
+    output = results / artifact
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(b"existing reader output")
+    before = _files(results)
+
+    with pytest.raises(SystemExit, match="already exists"):
+        cli.main(["ensemble", "--bench", "p1447", "other=readerv3,v8in"])
+
+    assert _files(results) == before
+    assert ensemble.registered() == {}
+
+
+def test_ensemble_resumes_after_first_map(root, monkeypatch):
+    args = ["ensemble", "--bench", "p1447", "resumable=readerv3,v8in"]
+    write = tifffile.imwrite
+
+    def fail_second_segment(path, *args, **kwargs):
+        if "w060" in path.parts:
+            raise OSError("interrupted")
+        return write(path, *args, **kwargs)
+
+    first_map = root / "results/preds/PHerc1447/w058/ink/resumable/raw/reading/d+00.tif"
+    with monkeypatch.context() as patch:
+        patch.setattr(tifffile, "imwrite", fail_second_segment)
+        with pytest.raises(OSError, match="interrupted"):
+            cli.main(args)
+    assert first_map.is_file()
+    original = first_map.read_bytes()
+    assert ensemble.registered() == {"resumable": ["readerv3", "v8in"]}
+
+    assert cli.main(args) == 0
+    assert first_map.read_bytes() == original
+    assert (root / "results/scores/p1447/resumable.json").is_file()
+
+
+def test_ensemble_without_member_maps_does_not_claim_name(root):
+    with pytest.raises(RuntimeError, match="no input has maps"):
+        cli.main(["ensemble", "--bench", "p1447", "empty=readerv2,v8in"])
+    assert ensemble.registered() == {}
+
+
+def test_registered_ensemble_can_add_a_benchmark(root, monkeypatch):
+    from inkbench.catalog import BENCHMARKS
+
+    monkeypatch.setitem(BENCHMARKS, "subset", BENCHMARKS["p1447"])
+    spec = "incremental=readerv3,v8in"
+    ensemble.run([spec], ["p1447"])
+    old_score = root / "results/scores/p1447/incremental.json"
+    original = old_score.read_bytes()
+    ensemble.run([spec], ["subset"])
+
+    assert old_score.read_bytes() == original
+    assert (root / "results/scores/subset/incremental.json").is_file()
+    assert set(ensemble._registry()["incremental"]["scores"]) == {"p1447", "subset"}

@@ -106,12 +106,22 @@ def combine(maps: Sequence[np.ndarray], min_valid: int = MIN_VALID_PX) -> Option
     return out
 
 
-def _check_output_aliases(outputs: Sequence[Path]) -> None:
-    # A lookup may find a different spelling on case-insensitive or Unicode-
-    # normalizing volumes. Check the directory entry before replacing any files.
+def _check_outputs(name: str, registered_name: bool) -> None:
+    # A name in ensembles.json affects scoring across all benchmarks, even
+    # when this invocation is building just one subset.
+    preds = paths.preds()
+    outputs = [folder / name for pattern in ("*/*/ink", "*/*/crop_*/ink") for folder in preds.glob(pattern)]
+    results = paths.results()
+    outputs.extend(folder / f"{name}.{ext}" for kind, ext in (("scores", "json"), ("blocks", "npz"))
+                   for folder in (results / kind).glob("*") if folder.is_dir())
     for output in outputs:
-        if output.exists() and not any(entry.name == output.name for entry in output.parent.iterdir()):
+        if not output.exists() and not output.is_symlink():
+            continue
+        # A lookup can find a different spelling on case-insensitive volumes.
+        if not any(entry.name == output.name for entry in output.parent.iterdir()):
             raise EnsembleNameError(f"ensemble output {output} aliases existing output on this filesystem")
+        if not registered_name:
+            raise EnsembleNameError(f"{output} already exists without a matching ensemble. Pick another name.")
 
 
 def build(name: str, members: Sequence[str], bench_names: Optional[Sequence[str]] = None) -> dict[str, int]:
@@ -122,9 +132,14 @@ def build(name: str, members: Sequence[str], bench_names: Optional[Sequence[str]
     from .predict import DEPTH
     from .score import _map, reader_spec
 
+    members = list(members)
+    existing = registered().get(name)
+    if existing is not None and existing != members:
+        _record(name, members)                       # raises with the explanation
+    registered_name = existing is not None
+    _check_outputs(name, registered_name)
     specs = [reader_spec(m) for m in members]
     inputs = inputs_for(list(bench_names or BENCHMARKS), both_orientations=True)
-    _check_output_aliases([inp.pred_dir / "ink" / name for inp in inputs])
     made = skipped = 0
     for inp in inputs:
         for orientation in inp.orientations:
@@ -138,6 +153,11 @@ def build(name: str, members: Sequence[str], bench_names: Optional[Sequence[str]
                 continue
             side = "reading" if orientation == inp.reading else "blind"
             dst = inp.pred_dir / "ink" / name / "raw" / side / f"{depth_tag(DEPTH)}.tif"
+            # Record the members before the first write so interrupted builds
+            # can resume. No usable member maps means no new registry entry.
+            if not registered_name:
+                _record(name, members)
+                registered_name = True
             dst.parent.mkdir(parents=True, exist_ok=True)
             tmp = dst.with_name(f".{dst.stem}.{os.getpid()}.tmp.tif")
             tifffile.imwrite(tmp, out)
@@ -154,20 +174,11 @@ def run(texts: Sequence[str], bench_names: Optional[Sequence[str]] = None) -> di
     summary = {}
     for text in texts:
         name, members = parse(text)
-        existing = registered().get(name)
-        if existing is not None and existing != members:
-            _record(name, members)                       # raises with the explanation
-        results = paths.results()
-        _check_output_aliases([
-            results / folder / bench / f"{name}.{extension}"
-            for bench in benches
-            for folder, extension in (("scores", "json"), ("blocks", "npz"))
-        ])
         built = build(name, members, benches)
         if built["maps"] == 0:
             raise RuntimeError(f"{name}: no input has maps of every member {members}; run "
                                f"`inkbench predict --readers {','.join(members)}` first")
-        _record(name, members, built=built)              # registered before scoring: the scorer looks it up
+        _record(name, members, built=built)
         scores = {b: score_benchmark(b, [name]).get(name) for b in benches}
         _record(name, members, scores=scores)
         summary[name] = dict(members=members, built=built, scores=scores)
