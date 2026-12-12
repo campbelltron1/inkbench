@@ -322,6 +322,69 @@ def test_ensemble_keeps_maps_stable_while_scoring(root, monkeypatch, nonblocking
     assert ensemble.build("shared", ["readerv3", "v8in"], ["p1447"])["maps"] == 2
 
 
+@pytest.mark.parametrize("separate", [False, True])
+def test_nested_build_holds_member_across_inputs(root, monkeypatch, nonblocking_locks, separate):
+    members = ["readerv3", "v8in"]
+    owner = root / "results"
+    monkeypatch.setenv("INKBENCH_PREDS", str(owner / "preds"))
+    assert ensemble.build("inner", members, ["p1447"])["maps"] == 2
+    if separate:
+        monkeypatch.setenv("INKBENCH_RESULTS", str(root / "other"))
+    original = score._map
+    seen = []
+
+    def interrupt(inp, spec, orientation=None):
+        data = original(inp, spec, orientation)
+        if spec.name == "inner" and data is not None:
+            seen.append(inp.key)
+            with monkeypatch.context() as writer:
+                writer.setenv("INKBENCH_RESULTS", str(owner))
+                with pytest.raises(BlockingIOError):
+                    ensemble.build("inner", members, ["p1447"])
+        return data
+
+    monkeypatch.setattr(score, "_map", interrupt)
+    assert ensemble.run(["outer=inner,v8in"], ["p1447"])["outer"]["built"]["maps"] == 2
+    assert len(set(seen)) == 2
+    monkeypatch.setenv("INKBENCH_RESULTS", str(owner))
+    assert ensemble.build("inner", members, ["p1447"])["maps"] == 2
+
+
+def test_member_aliases_rejected_before_build(root, monkeypatch, nonblocking_locks):
+    monkeypatch.setattr(ensemble, "_build", lambda *args: pytest.fail("alias reached build"))
+    alias = "INNER" if (root / "RESULTS").exists() else "inner"
+    with pytest.raises(ensemble.EnsembleNameError, match="aliases"):
+        ensemble.build("inner", [alias, "v8in"])
+    with pytest.raises(ensemble.EnsembleNameError, match="aliases"):
+        ensemble.build("outer", ["inner", alias])
+
+
+def test_reciprocal_builds_lock_maps_in_same_order(root, monkeypatch):
+    import fcntl
+    import os
+
+    names = ["a", "b", "common"]
+    for name in names:
+        ensemble._map_lock(name).mkdir(parents=True)
+    inodes = {name: ensemble._map_lock(name).stat().st_ino for name in names}
+    original = fcntl.flock
+    acquired = []
+
+    def record(fd, mode):
+        inode = os.fstat(fd).st_ino
+        if inode in inodes.values():
+            acquired.append((inode, mode))
+        return original(fd, mode)
+
+    monkeypatch.setattr(fcntl, "flock", record)
+    monkeypatch.setattr(ensemble, "_build", lambda *args: {})
+    for output, member in (("a", "b"), ("b", "a")):
+        acquired.clear()
+        ensemble.build(output, [member, "common"])
+        assert acquired == sorted((inode, fcntl.LOCK_EX if name == output else fcntl.LOCK_SH)
+                                  for name, inode in inodes.items())
+
+
 @pytest.mark.parametrize("name", [".", "..", "a/b", "a\0b"])
 def test_ensemble_requires_one_filename_component(root, name):
     with pytest.raises(ensemble.EnsembleNameError, match="single filename component"):

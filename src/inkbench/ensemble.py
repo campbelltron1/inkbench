@@ -18,7 +18,7 @@ import json
 import logging
 import os
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -125,7 +125,7 @@ def combine(maps: Sequence[np.ndarray], min_valid: int = MIN_VALID_PX) -> Option
     return out
 
 
-def _check_outputs(name: str, registered_name: bool, *, reserve_existing: bool = False) -> None:
+def _check_builtin_name(name: str, registered_name: bool) -> None:
     from inksweep.readers import builtin_readers
 
     # Scoring resolves registered ensembles before built-ins, even if the
@@ -133,6 +133,9 @@ def _check_outputs(name: str, registered_name: bool, *, reserve_existing: bool =
     if not registered_name and name.casefold() in {reader.casefold() for reader in builtin_readers()}:
         raise EnsembleNameError(f"ensemble name {name!r} is reserved for a built-in reader. Pick another name.")
 
+
+def _check_outputs(name: str, registered_name: bool, *, reserve_existing: bool = False) -> None:
+    _check_builtin_name(name, registered_name)
     # A name in ensembles.json affects scoring across all benchmarks, even
     # when this invocation is building just one subset.
     preds = paths.preds()
@@ -280,12 +283,28 @@ def reader_map_lock(name: str):
 
 
 @contextmanager
-def _lock_outputs(name: str):
-    # Let each filesystem determine which spellings collide. Keep these
-    # directories so waiters and future builds always lock the same inode.
+def _lock_outputs(name: str, members: Sequence[str] = ()):
+    # Keep the directories so waiters and future builds lock the same inodes.
     maps = _map_lock(name)
     scores = _score_lock(name)
-    with _locked(scores), _locked(maps):
+    by_inode = {}
+    for reader in (name, *members):
+        directory = _map_lock(reader)
+        directory.mkdir(parents=True, exist_ok=True)
+        stat = directory.stat()
+        key = (stat.st_dev, stat.st_ino)
+        if key in by_inode:
+            # Keep the more specific diagnostic for a reserved reader name.
+            _check_builtin_name(name, name in registered())
+            raise EnsembleNameError(f"{reader!r} aliases map {by_inode[key].name!r} in ensemble {name!r}")
+        by_inode[key] = directory
+
+    with _locked(scores), ExitStack() as locks:
+        # A member must not be rebuilt between inputs. Reciprocal builds
+        # take the same lock order even if the filesystem aliases spellings.
+        for key in sorted(by_inode):
+            directory = by_inode[key]
+            locks.enter_context(_locked(directory, shared=directory != maps))
         registry = registered()
         # A map-only build may have no scores yet, and the two volumes can
         # have different case rules. Check registered names on both.
@@ -306,7 +325,7 @@ def reserve_existing(name: str) -> None:
 
 def build(name: str, members: Sequence[str], bench_names: Optional[Sequence[str]] = None) -> dict[str, int]:
     """Build maps without scoring them."""
-    with _lock_outputs(name) as existing:
+    with _lock_outputs(name, members) as existing:
         return _build(name, members, bench_names, existing)
 
 
@@ -318,7 +337,7 @@ def run(texts: Sequence[str], bench_names: Optional[Sequence[str]] = None) -> di
     summary = {}
     for text in texts:
         name, members = parse(text)
-        with _lock_outputs(name) as existing:
+        with _lock_outputs(name, members) as existing:
             built = _build(name, members, benches, existing)
             if built["maps"] == 0:
                 raise RuntimeError(f"{name}: no input has maps of every member {members}; run "
