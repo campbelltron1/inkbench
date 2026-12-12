@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Optional
 
 import numpy as np
@@ -413,6 +415,27 @@ def score_external(bench_name: str) -> dict:
     return out
 
 
+def _write_external(path: Path, scores: dict) -> None:
+    if not scores:
+        # Withdraw stale published results, but leave old reader scores alone.
+        if path.is_file():
+            try:
+                previous = json.loads(path.read_text())
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                LOG.warning("Leaving unrecognized score file %s in place", path)
+                return
+            if isinstance(previous, dict) and previous and all(key.startswith("ext:") for key in previous):
+                path.unlink()
+        return
+
+    saved = {reader: {tag: value if math.isfinite(value) else None for tag, value in segments.items()}
+             for reader, segments in scores.items()}
+    with TemporaryDirectory(dir=path.parent) as tmp:
+        pending = Path(tmp) / path.name
+        pending.write_text(json.dumps(saved, indent=1, allow_nan=False))
+        pending.replace(path)
+
+
 def score_benchmark(bench_name: str, readers: Optional[list[str]] = None, plugins: Optional[dict] = None) -> dict:
     """Score ``readers`` (default: every reader with predictions) on every protocol of ``bench_name``; returns
     {reader: {protocol: benchmark mean}}."""
@@ -445,9 +468,7 @@ def score_benchmark(bench_name: str, readers: Optional[list[str]] = None, plugin
             np.savez_compressed(blk_dir / f"{name}.npz", **flat)
         summary[name] = {p: r.get("mean") for p, r in res.items()}
         LOG.info("%s %s: %s", bench_name, name, summary[name])
-    ext = score_external(bench_name)
-    if ext:
-        (out_dir / f"{paths.EXTERNAL_SCORE_NAME}.json").write_text(json.dumps(ext, indent=1))
+    _write_external(out_dir / f"{paths.EXTERNAL_SCORE_NAME}.json", score_external(bench_name))
     return summary
 
 
