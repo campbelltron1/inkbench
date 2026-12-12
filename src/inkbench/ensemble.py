@@ -165,9 +165,8 @@ def _build(name: str, members: Sequence[str], bench_names: Optional[Sequence[str
            existing: Optional[list[str]]) -> dict[str, int]:
     """Write the ensemble's raw maps for every input (both orientations where the members have them)."""
     import tifffile
-    from inksweep.tiling import depth_tag
 
-    from .predict import DEPTH
+    from .predict import _done, _skipped_map_marker
     from .score import _map, reader_spec
 
     members = list(members)
@@ -177,37 +176,63 @@ def _build(name: str, members: Sequence[str], bench_names: Optional[Sequence[str
     _check_outputs(name, registered_name)
     specs = [reader_spec(m) for m in members]
     inputs = inputs_for(list(bench_names or BENCHMARKS), both_orientations=True)
-    made = skipped = 0
-    for inp in inputs:
-        for orientation in inp.orientations:
-            maps = [_map(inp, sp, orientation) for sp in specs]
-            if any(m is None for m in maps):
-                skipped += 1
-                continue
-            out = combine(maps)
-            if out is None:
-                skipped += 1
-                continue
-            side = "reading" if orientation == inp.reading else "blind"
-            dst = inp.pred_dir / "ink" / name / "raw" / side / f"{depth_tag(DEPTH)}.tif"
-            # Reserve on the shared prediction volume before publishing any
-            # maps. An empty build should not take the name.
-            if made == 0:
-                _reserve_maps(name, members)
-                if not registered_name:
-                    _record(name, members)
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            tmp = dst.with_name(f".{dst.stem}.{os.getpid()}.tmp.tif")
+    destinations = [
+        (inp, orientation, _done(inp, name, "reading" if orientation == inp.reading else "blind"))
+        for inp in inputs for orientation in inp.orientations
+    ]
+    # A retry may include more inputs, but must finish every map from the
+    # interrupted build. Keep the scope portable with the prediction tree.
+    marker = _rebuild_marker(name)
+    preds = paths.preds()
+    selected = {str(dst.relative_to(preds)) for _, _, dst in destinations}
+    if marker.is_file() and not selected.issuperset(json.loads(marker.read_text())):
+        raise RuntimeError(f"{name!r} has an unfinished rebuild. Retry with all original inputs.")
+
+    made = 0
+    skipped = []
+    for inp, orientation, dst in destinations:
+        maps = [_map(inp, sp, orientation) for sp in specs]
+        out = None if any(m is None for m in maps) else combine(maps)
+        if out is None:
+            skipped.append(dst)
+            continue
+        if made == 0:
+            _reserve_maps(name, members)
+            if not registered_name:
+                _record(name, members)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        # The exclusive output lock lets retries reuse a single staging file.
+        tmp = dst.with_name(f".{dst.stem}.tmp.tif")
+        tmp.unlink(missing_ok=True)
+        try:
             tifffile.imwrite(tmp, out)
+            if made == 0:
+                # Until the first replacement, the previous maps are still consistent.
+                atomic_write_text(marker, json.dumps(sorted(selected)))
             os.replace(tmp, dst)
-            made += 1
-    return {"maps": made, "skipped": skipped}
+        finally:
+            tmp.unlink(missing_ok=True)
+        _skipped_map_marker(dst).unlink(missing_ok=True)
+        made += 1
+
+    if made:
+        # Preserve old TIFFs for recovery without scoring them as new maps.
+        # A run with no usable inputs leaves the previous build untouched.
+        for dst in skipped:
+            if dst.is_file():
+                _skipped_map_marker(dst).touch()
+        marker.unlink()
+    return {"maps": made, "skipped": len(skipped)}
 
 
 def _map_lock(name: str) -> Path:
     if name in {"", ".", ".."} or "/" in name or "\0" in name:
         raise EnsembleNameError("A reader or ensemble name must be a single filename component")
     return paths.preds() / ".ensemble-map-locks" / name
+
+
+def _rebuild_marker(name: str) -> Path:
+    return _map_lock(name) / "rebuild.json"
 
 
 def _score_lock(name: str) -> Path:
@@ -252,6 +277,8 @@ def _training_owner(name: str) -> Optional[dict]:
 
 def scoring_ensemble(name: str) -> Optional[dict]:
     """Use the map's reservation, or the local registry for legacy predictions."""
+    if _rebuild_marker(name).is_file():
+        raise RuntimeError(f"{name!r} has an unfinished rebuild. Rerun the ensemble with all original inputs.")
     owner = _training_owner(name)
     local = registered().get(name)
     if owner is None:

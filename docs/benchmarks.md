@@ -225,6 +225,12 @@ and writes the scores. When building an ensemble from other ensembles, InkBench 
 maps too. A rebuild of a member waits until the dependent build finishes. Finish ordinary reader predictions
 before building ensembles, since prediction workers can still write those maps concurrently.
 
+If a rebuild produces some maps but skips others, InkBench retains the skipped TIFFs and marks them with
+a hidden `.skipped` file. Scoring and dependent builds ignore these TIFFs until a successful replacement.
+If it produces no maps, the previous build is unchanged. After an interruption during map publication, rerun
+the same ensemble with all the original inputs before scoring or using it in another ensemble. Keep hidden
+files when moving the prediction directory.
+
 Reservations store the underlying reader names for nested ensembles. A known training overlap in any reader
 counts as `yes`. A cycle in a legacy definition counts as `unknown` unless a known overlap is reachable.
 When migrating older nested ensembles, reserve the inner ensembles first using the original results directory.

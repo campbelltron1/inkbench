@@ -90,13 +90,20 @@ def _done(inp: Input, spec_name: str, side: str) -> Path:
     return inp.pred_dir / "ink" / spec_name / "raw" / side / f"{depth_tag(DEPTH)}.tif"
 
 
+def _skipped_map_marker(raw_map: Path) -> Path:
+    return raw_map.with_name(f".{raw_map.stem}.skipped")
+
+
 def score_map(inp: Input, spec, orientation: str, render_shape: tuple[int, int]) -> np.ndarray:
     """The reference 8-bit map of ``spec`` on ``inp`` for ``orientation``, on the render grid."""
     import cv2
     import tifffile
 
     side = "reading" if orientation == inp.reading else "blind"
-    raw = tifffile.imread(_done(inp, spec.name, side)).astype(np.float32)
+    path = _done(inp, spec.name, side)
+    if _skipped_map_marker(path).is_file():
+        raise FileNotFoundError(path)
+    raw = tifffile.imread(path).astype(np.float32)
     q = to_reference_u8(raw, spec.reference_storage or "u8_round")
     if q.shape != tuple(render_shape):
         q = cv2.resize(q, (int(render_shape[1]), int(render_shape[0])), interpolation=cv2.INTER_LINEAR)

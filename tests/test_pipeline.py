@@ -563,3 +563,76 @@ def test_standalone_scoring_releases_lock_on_failure(root, monkeypatch, nonblock
     with pytest.raises(RuntimeError, match="interrupted score"):
         score.score_benchmark("p1447", ["shared"])
     assert ensemble.build("shared", members, ["p1447"])["maps"] == 2
+
+
+def test_partial_rebuild_excludes_old_tiff_until_replaced(root):
+    preds = root / "results/preds/PHerc1447"
+    member = preds / "w060/ink/readerv3/raw/reading/d+00.tif"
+    old = preds / "w060/ink/shared/raw/reading/d+00.tif"
+    args = ["shared=readerv3,v8in"]
+    ensemble.run(args, ["p1447"])
+    original = old.read_bytes()
+    hidden = member.rename(member.with_suffix(".bak"))
+    assert ensemble.run(args, ["p1447"])["shared"]["built"] == {"maps": 1, "skipped": 3}
+    assert old.read_bytes() == original
+
+    report = root / "results/scores/p1447/shared.json"
+
+    def check_partial_score():
+        assert set(json.loads(report.read_text())["hf_mask"]["per_segment"]) == {"w058"}
+        assert [t for t, _ in score.load_blocks("p1447", "shared", "hf_mask")] == ["w058"]
+
+    check_partial_score()
+    score.score_benchmark("p1447", ["shared"])
+    check_partial_score()
+    assert ensemble.build("outer", ["shared", "v8in"], ["p1447"])["maps"] == 1
+
+    first = preds / "w058/ink/readerv3/raw/reading/d+00.tif"
+    backup = first.rename(first.with_suffix(".bak"))
+    with pytest.raises(RuntimeError, match="no input has maps"):
+        ensemble.run(args, ["p1447"])
+    score.score_benchmark("p1447", ["shared"])
+    check_partial_score()
+
+    backup.rename(first)
+    hidden.rename(member)
+    ensemble.run(args, ["p1447"])
+    assert set(json.loads(report.read_text())["hf_mask"]["per_segment"]) == {"w058", "w060"}
+
+
+def test_interrupted_rebuild_requires_original_inputs(root, monkeypatch):
+    args = ["shared=readerv3,v8in"]
+    ensemble.run(args, ["p1447"])
+    preds = root / "results/preds"
+    report = root / "results/scores/p1447/shared.json"
+    original = report.read_bytes()
+    write = tifffile.imwrite
+
+    def fail_second(path, pixels):
+        if "w060" in path.parts:
+            path.write_bytes(b"partial TIFF")
+            raise OSError("second write failed")
+        write(path, 1 - pixels)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tifffile, "imwrite", fail_second)
+        with pytest.raises(OSError, match="second write failed"):
+            ensemble.run(args, ["p1447"])
+    assert not list(preds.rglob("*.tmp.tif"))
+    with pytest.raises(RuntimeError, match="unfinished rebuild"):
+        ensemble.build("outer", ["shared", "v8in"], ["p1447"])
+    assert report.read_bytes() == original
+
+    moved = preds.rename(root / "moved")
+    monkeypatch.setenv("INKBENCH_PREDS", str(moved))
+    with monkeypatch.context() as patch:
+        patch.setenv("INKBENCH_RESULTS", str(root / "other"))
+        with pytest.raises(RuntimeError, match="unfinished rebuild"):
+            score.score_benchmark("p1447", ["shared"])
+    with monkeypatch.context() as patch:
+        inputs = ensemble.inputs_for(["p1447"], both_orientations=True)
+        patch.setattr(ensemble, "inputs_for", lambda *args, **kwargs: inputs[:1])
+        with pytest.raises(RuntimeError, match="original inputs"):
+            ensemble.run(args, ["p1447"])
+    ensemble.run(args, ["p1447"])
+    assert report.read_bytes() == original
