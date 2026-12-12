@@ -243,3 +243,89 @@ def test_legacy_builtin_named_ensemble_can_resume(root):
     assert summary["readerv2"]["built"]["maps"] == 2
     assert ensemble.registered() == {"readerv2": members}
     assert score.leakage("readerv2", "PHerc1447", "w058") == score.trained_on_any(members, "PHerc1447", "w058")
+
+
+@pytest.fixture
+def nonblocking_locks(monkeypatch):
+    # Turn a second writer's wait into a deterministic error in this thread.
+    import fcntl
+
+    lock = fcntl.flock
+    monkeypatch.setattr(fcntl, "flock", lambda fd, flags: lock(fd, flags | fcntl.LOCK_NB))
+
+
+@pytest.mark.parametrize("second", ["shared", "other"])
+@pytest.mark.parametrize("where", ["_registry", "atomic_write_text"])
+def test_registry_writers(tmp_path, monkeypatch, nonblocking_locks, second, where):
+    monkeypatch.setenv("INKBENCH_RESULTS", str(tmp_path / "new"))
+    members = ["readerv3", "v8in"]
+    original = getattr(ensemble, where)
+
+    def interrupt(*args):
+        monkeypatch.setattr(ensemble, where, original)
+        with pytest.raises(BlockingIOError):
+            ensemble._record(second, members, scores={"p0841": 0.9})
+        return original(*args)
+
+    monkeypatch.setattr(ensemble, where, interrupt)
+    ensemble._record("shared", members, scores={"p1447": 0.8})
+    ensemble._record(second, members, scores={"p0841": 0.9})
+    registry = ensemble._registry()
+    assert registry["shared"]["scores"]["p1447"] == 0.8
+    assert registry[second]["scores"]["p0841"] == 0.9
+
+
+@pytest.mark.parametrize("other", ["shared", "SHARED", "distinct"])
+def test_ensemble_locks_outputs_before_checking_names(root, monkeypatch, nonblocking_locks, other):
+    members = ["readerv3", "v8in"]
+    original = ensemble._check_outputs
+    directory = root / "results/preds"
+    (directory / "check").mkdir()
+    collision = other == "shared" or (other == "SHARED" and (directory / "CHECK").exists())
+
+    def interrupt(name, registered):
+        original(name, registered)
+        monkeypatch.setattr(ensemble, "_check_outputs", original)
+        if collision:
+            with pytest.raises(BlockingIOError):
+                ensemble.build(other, members, ["p1447"])
+        else:
+            assert ensemble.build(other, members, ["p1447"])["maps"] == 2
+
+    monkeypatch.setattr(ensemble, "_check_outputs", interrupt)
+    ensemble.run(["shared=readerv3,v8in"], ["p1447"])
+    if collision and other != "shared":
+        with pytest.raises(ensemble.EnsembleNameError, match="aliases"):
+            ensemble.build(other, members, ["p1447"])
+    assert set(ensemble.registered()) == ({"shared"} if collision else {"shared", other})
+
+
+def test_ensemble_keeps_maps_stable_while_scoring(root, monkeypatch, nonblocking_locks):
+    original = score.score_benchmark
+
+    def interrupt(*args):
+        with pytest.raises(BlockingIOError):
+            ensemble.build("shared", ["readerv3", "v8in"], ["p1447"])
+        return original(*args)
+
+    monkeypatch.setattr(score, "score_benchmark", interrupt)
+    ensemble.run(["shared=readerv3,v8in"], ["p1447"])
+    assert ensemble.build("shared", ["readerv3", "v8in"], ["p1447"])["maps"] == 2
+
+
+@pytest.mark.parametrize("name", [".", "..", "a/b", "a\0b"])
+def test_ensemble_requires_one_filename_component(root, name):
+    with pytest.raises(ensemble.EnsembleNameError, match="single filename component"):
+        ensemble.build(name, ["readerv3", "v8in"], ["p1447"])
+    assert not ensemble.registry_path().exists()
+
+
+def test_registered_name_is_reserved_before_files_exist(root):
+    members = ["readerv3", "v8in"]
+    ensemble._record("shared", members)
+    if (root / "RESULTS").exists():
+        with pytest.raises(ensemble.EnsembleNameError, match="aliases"):
+            ensemble.build("SHARED", members, ["p1447"])
+        assert list(ensemble.registered()) == ["shared"]
+    else:
+        assert ensemble.build("SHARED", members, ["p1447"])["maps"] == 2

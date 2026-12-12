@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -46,19 +47,37 @@ def registered() -> dict[str, list[str]]:
     return {name: list(rec["members"]) for name, rec in _registry().items()}
 
 
+@contextmanager
+def _locked(directory: Path):
+    import fcntl
+
+    directory.mkdir(parents=True, exist_ok=True)
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def _record(name: str, members: list[str], built: Optional[dict] = None, scores: Optional[dict] = None) -> None:
     """Add or update an ensemble's entry in ensembles.json (scores are merged per benchmark)."""
-    reg = _registry()
-    rec = reg.setdefault(name, {})
-    if rec.get("members", members) != members:
-        raise ValueError(f"{name} is already an ensemble of {rec['members']} in {registry_path()}; pick another name "
-                         f"(or delete its entry and its maps, ink/{name}/, under {paths.preds()})")
-    rec["members"] = members
-    if built is not None:
-        rec["built"] = built
-    if scores is not None:
-        rec.setdefault("scores", {}).update(scores)
-    atomic_write_text(registry_path(), json.dumps(reg, indent=1, default=float))
+    # Lock the stable parent, since each replacement gives the registry a new inode.
+    path = registry_path()
+    with _locked(path.parent):
+        reg = _registry()
+        rec = reg.setdefault(name, {})
+        if rec.get("members", members) != members:
+            raise EnsembleNameError(
+                f"{name} is already an ensemble of {rec['members']} in {path}; pick another name "
+                f"(or delete its entry and its maps, ink/{name}/, under {paths.preds()})"
+            )
+        rec["members"] = members
+        if built is not None:
+            rec["built"] = built
+        if scores is not None:
+            rec.setdefault("scores", {}).update(scores)
+        atomic_write_text(path, json.dumps(reg, indent=1, default=float))
 
 
 def ensemble_spec(name: str):
@@ -131,7 +150,8 @@ def _check_outputs(name: str, registered_name: bool) -> None:
             raise EnsembleNameError(f"{output} already exists without a matching ensemble. Pick another name.")
 
 
-def build(name: str, members: Sequence[str], bench_names: Optional[Sequence[str]] = None) -> dict[str, int]:
+def _build(name: str, members: Sequence[str], bench_names: Optional[Sequence[str]],
+           existing: Optional[list[str]]) -> dict[str, int]:
     """Write the ensemble's raw maps for every input (both orientations where the members have them)."""
     import tifffile
     from inksweep.tiling import depth_tag
@@ -140,7 +160,6 @@ def build(name: str, members: Sequence[str], bench_names: Optional[Sequence[str]
     from .score import _map, reader_spec
 
     members = list(members)
-    existing = registered().get(name)
     if existing is not None and existing != members:
         _record(name, members)                       # raises with the explanation
     registered_name = existing is not None
@@ -173,6 +192,34 @@ def build(name: str, members: Sequence[str], bench_names: Optional[Sequence[str]
     return {"maps": made, "skipped": skipped}
 
 
+@contextmanager
+def _lock_outputs(name: str):
+    if not name or name in {".", ".."} or "/" in name or "\0" in name:
+        raise EnsembleNameError("An ensemble name must be a single filename component")
+    # Let each filesystem determine which spellings collide. Keep these
+    # directories so waiters and future builds always lock the same inode.
+    scores = paths.results() / ".ensemble-score-locks" / name
+    maps = paths.preds() / ".ensemble-map-locks" / name
+    with _locked(scores), _locked(maps):
+        registry = registered()
+        # A map-only build may have no scores yet, and the two volumes can
+        # have different case rules. Check registered names on both.
+        for other in registry.keys() - {name}:
+            if other in {"", ".", ".."} or "/" in other or "\0" in other:
+                continue
+            for lock in (scores, maps):
+                alias = lock.with_name(other)
+                if alias.exists() and alias.samefile(lock):
+                    raise EnsembleNameError(f"{name!r} aliases existing output for ensemble {other!r}")
+        yield registry.get(name)
+
+
+def build(name: str, members: Sequence[str], bench_names: Optional[Sequence[str]] = None) -> dict[str, int]:
+    """Build maps without scoring them."""
+    with _lock_outputs(name) as existing:
+        return _build(name, members, bench_names, existing)
+
+
 def run(texts: Sequence[str], bench_names: Optional[Sequence[str]] = None) -> dict:
     """Build, register and score each ensemble ``NAME=reader,reader,...``; returns the ensembles.json records."""
     from .score import score_benchmark
@@ -181,13 +228,14 @@ def run(texts: Sequence[str], bench_names: Optional[Sequence[str]] = None) -> di
     summary = {}
     for text in texts:
         name, members = parse(text)
-        built = build(name, members, benches)
-        if built["maps"] == 0:
-            raise RuntimeError(f"{name}: no input has maps of every member {members}; run "
-                               f"`inkbench predict --readers {','.join(members)}` first")
-        _record(name, members, built=built)
-        scores = {b: score_benchmark(b, [name]).get(name) for b in benches}
-        _record(name, members, scores=scores)
+        with _lock_outputs(name) as existing:
+            built = _build(name, members, benches, existing)
+            if built["maps"] == 0:
+                raise RuntimeError(f"{name}: no input has maps of every member {members}; run "
+                                   f"`inkbench predict --readers {','.join(members)}` first")
+            _record(name, members, built=built)
+            scores = {b: score_benchmark(b, [name]).get(name) for b in benches}
+            _record(name, members, scores=scores)
         summary[name] = dict(members=members, built=built, scores=scores)
         LOG.info("%s %s", name, json.dumps(summary[name], default=float))
     return summary
