@@ -85,13 +85,13 @@ def cmd_predict(a: argparse.Namespace, *, fetch: bool = False) -> int:
     refs = [predict.ReaderRef(t) for t in _readers(a.readers)] + [predict.ReaderRef.parse(t) for t in a.plugin]
     try:
         predict.validate_reader_names(refs)
-    except ValueError as e:
+        if fetch:
+            cmd_fetch(a)
+        inp = inputs.inputs_for(_benches(a.bench))
+        print(f"{len(inp)} inputs x {len(refs)} readers")
+        predict.run(inp, refs, predict.devices(a.gpus), mode="exact")       # the reference numerics only
+    except predict.ReaderNameError as e:
         raise SystemExit(str(e)) from None
-    if fetch:
-        cmd_fetch(a)
-    inp = inputs.inputs_for(_benches(a.bench))
-    print(f"{len(inp)} inputs x {len(refs)} readers")
-    predict.run(inp, refs, predict.devices(a.gpus), mode="exact")       # the reference numerics only
     return 0
 
 
