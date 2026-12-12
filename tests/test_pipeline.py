@@ -350,6 +350,19 @@ def test_nested_build_holds_member_across_inputs(root, monkeypatch, nonblocking_
     assert ensemble.build("inner", members, ["p1447"])["maps"] == 2
 
 
+def test_build_carries_nested_flags_after_moving_registry(root, monkeypatch):
+    # Use real synthetic maps and reserve only the downstream output.
+    monkeypatch.setenv("INKBENCH_PREDS", str(root / "results/preds"))
+    assert ensemble.build("inner", ["readerv3", "v8in"], ["p1447"])["maps"] == 2
+    (ensemble._map_lock("inner") / "owner.json").unlink()
+    assert ensemble.build("outer", ["inner", "v8in"], ["p1447"])["maps"] == 2
+    ensemble.registry_path().rename(root / "moved.json")
+    monkeypatch.setenv("INKBENCH_RESULTS", str(root / "other"))
+    assert ensemble.build("downstream", ["outer", "v8in"], ["p1447"])["maps"] == 2
+    for name in ("outer", "downstream"):
+        assert score.leakage(name, "PHerc0139", "20250108000000") == "yes"
+
+
 def test_member_aliases_rejected_before_build(root, monkeypatch, nonblocking_locks):
     monkeypatch.setattr(ensemble, "_build", lambda *args: pytest.fail("alias reached build"))
     alias = "INNER" if (root / "RESULTS").exists() else "inner"

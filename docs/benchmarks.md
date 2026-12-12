@@ -225,6 +225,10 @@ and writes the scores. When building an ensemble from other ensembles, InkBench 
 maps too. A rebuild of a member waits until the dependent build finishes. Finish ordinary reader predictions
 before building ensembles, since prediction workers can still write those maps concurrently.
 
+Reservations store the underlying reader names for nested ensembles. A known training overlap in any reader
+counts as `yes`. A cycle in a legacy definition counts as `unknown` unless a known overlap is reachable.
+When migrating older nested ensembles, reserve the inner ensembles first using the original results directory.
+
 InkBench reserves the name before writing the first map, so a prediction worker using another
 results directory cannot replace it. Keep `.ensemble-map-locks` with the predictions and `.ensemble-score-locks`
 with the results. Copying these hidden directories copies the reservations. Use a fresh results directory for an

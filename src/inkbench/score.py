@@ -46,10 +46,10 @@ def reader_spec(name: str, plugins: Optional[dict[str, str]] = None):
     Reader V3's 8-bit storage and calibration, see :mod:`inkbench.ensemble`) or an inksweep built-in."""
     from inksweep.readers import get_reader, load_plugin
 
-    from .ensemble import ensemble_spec, scoring_members
+    from .ensemble import ensemble_spec, scoring_ensemble
 
     # A plugin or built-in with the same name did not produce these maps.
-    if scoring_members(name) is not None:
+    if scoring_ensemble(name) is not None:
         return ensemble_spec(name)
     if plugins and name in plugins:
         s = load_plugin(plugins[name])
@@ -59,12 +59,14 @@ def reader_spec(name: str, plugins: Optional[dict[str, str]] = None):
 
 def leakage(name: str, sample: str, segment_folder: str) -> str:
     """``trained_on`` of a reader, or of every member of a registered ensemble (:func:`trained_on_any`)."""
-    from .ensemble import scoring_members
+    from .ensemble import scoring_ensemble, training_readers
 
-    members = scoring_members(name)
-    if members:
-        return trained_on_any(members, sample, segment_folder)
-    return trained_on(name, sample, segment_folder)
+    record = scoring_ensemble(name)
+    if record is None:
+        return trained_on(name, sample, segment_folder)
+    training = record.get("training") or training_readers(name, record["members"])
+    flag = trained_on_any(training["readers"], sample, segment_folder)
+    return "unknown" if training["cycle"] and flag == "no" else flag
 
 
 def _map(inp: Input, spec, orientation: Optional[str] = None) -> Optional[np.ndarray]:

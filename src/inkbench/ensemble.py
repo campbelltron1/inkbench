@@ -19,6 +19,7 @@ import logging
 import os
 import uuid
 from contextlib import ExitStack, contextmanager
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -221,23 +222,74 @@ def _map_owner(name: str) -> Optional[dict]:
         return None
     if not isinstance(owner, dict) or not owner.get("name"):
         raise EnsembleNameError(f"Invalid ensemble reservation in {path}")
-    return owner
-
-
-def scoring_members(name: str) -> Optional[list[str]]:
-    """Read ensemble membership from the map volume, including when scoring in a fresh results directory."""
-    owner = _map_owner(name)
-    local = registered().get(name)
-    if owner is None:
-        return local  # pre-reservation ensemble
     if owner["name"] != name:
-        raise EnsembleNameError(f"{name!r} aliases an ensemble map. Use {owner['name']!r} to score it.")
+        raise EnsembleNameError(f"{name!r} aliases a map reserved by ensemble {owner['name']!r}")
     members = owner.get("members")
     if not isinstance(members, list) or not members or not all(isinstance(m, str) for m in members):
         raise EnsembleNameError(f"Invalid ensemble members for {name!r} in the prediction directory")
-    if local is not None and local != members:
+    if "training" in owner:
+        training = owner["training"]
+        if not (isinstance(training, dict) and isinstance(training.get("cycle"), bool)
+                and isinstance(training.get("readers"), list)
+                and all(isinstance(r, str) and r for r in training["readers"])
+                and (training["readers"] or training["cycle"])):
+            raise EnsembleNameError(f"Invalid ensemble training record in {path}")
+    return owner
+
+
+def _training_owner(name: str) -> Optional[dict]:
+    owner = _map_owner(name)
+    if owner is not None and "training" not in owner:
+        # An older reservation may depend on a legacy member defined only
+        # in the original registry. Never expand it using a foreign registry.
+        key = _score_lock(name) / "id"
+        if not key.is_file() or key.read_text() != owner.get("id"):
+            raise EnsembleNameError(
+                f"Run inkbench reserve-ensemble {name!r} with its original results before sharing these maps."
+            )
+    return owner
+
+
+def scoring_ensemble(name: str) -> Optional[dict]:
+    """Use the map's reservation, or the local registry for legacy predictions."""
+    owner = _training_owner(name)
+    local = registered().get(name)
+    if owner is None:
+        return dict(members=local) if local is not None else None
+    if local is not None and local != owner["members"]:
         raise EnsembleNameError(f"Members of {name!r} in {registry_path()} disagree with the prediction directory")
-    return members
+    return owner
+
+
+def training_readers(name: str, members: list[str]) -> dict:
+    """Resolve a member graph once, including legacy records without a training snapshot."""
+    registry = registered()
+    graph = {name: members}
+    pending = list(members)
+    seen = {name}
+    readers = set()
+    cycle = False
+    while pending:
+        member = pending.pop()
+        if member in seen:
+            continue
+        seen.add(member)
+        owner = _training_owner(member)
+        if owner is not None and "training" in owner:
+            readers.update(owner["training"]["readers"])
+            cycle |= owner["training"]["cycle"]
+            continue
+        children = owner["members"] if owner is not None else registry.get(member)
+        if children is None:
+            readers.add(member)
+        else:
+            graph[member] = children
+            pending.extend(children)
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError:
+        cycle = True
+    return {"readers": sorted(readers), "cycle": cycle}
 
 
 def _reserve_maps(name: str, members: list[str]) -> None:
@@ -253,10 +305,15 @@ def _reserve_maps(name: str, members: list[str]) -> None:
         identity = uuid.uuid4().hex
         atomic_write_text(key, identity)
     claim = dict(name=name, members=members, id=identity)
-    if previous is None:
-        atomic_write_text(_map_lock(name) / "owner.json", json.dumps(claim))
-    elif previous != claim:
+    if previous is not None and any(previous.get(k) != v for k, v in claim.items()):
         raise EnsembleNameError(f"Map path for {name!r} is reserved by another ensemble. Pick another name.")
+    # A different results directory may know nothing about a nested member
+    # or even contain an unrelated ensemble with the same name.
+    claim["training"] = training_readers(name, members)
+    if previous is None or "training" not in previous:
+        atomic_write_text(_map_lock(name) / "owner.json", json.dumps(claim))
+    elif previous["training"] != claim["training"]:
+        raise EnsembleNameError(f"Training readers changed for {name!r}. Pick another name.")
 
 
 def _alias(lock: Path, other: str) -> bool:
