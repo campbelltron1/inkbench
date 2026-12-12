@@ -312,7 +312,7 @@ def build(name: str, members: Sequence[str], bench_names: Optional[Sequence[str]
 
 def run(texts: Sequence[str], bench_names: Optional[Sequence[str]] = None) -> dict:
     """Build, register and score each ensemble ``NAME=reader,reader,...``; returns the ensembles.json records."""
-    from .score import score_benchmark
+    from .score import _score_benchmark
 
     benches = list(bench_names or BENCHMARKS)
     summary = {}
@@ -324,7 +324,7 @@ def run(texts: Sequence[str], bench_names: Optional[Sequence[str]] = None) -> di
                 raise RuntimeError(f"{name}: no input has maps of every member {members}; run "
                                    f"`inkbench predict --readers {','.join(members)}` first")
             _record(name, members, built=built)
-            scores = {b: score_benchmark(b, [name]).get(name) for b in benches}
+            scores = {b: _score_benchmark(b, [name]).get(name) for b in benches}
             _record(name, members, scores=scores)
         summary[name] = dict(members=members, built=built, scores=scores)
         LOG.info("%s %s", name, json.dumps(summary[name], default=float))

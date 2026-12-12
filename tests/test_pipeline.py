@@ -309,14 +309,15 @@ def test_ensemble_locks_outputs_before_checking_names(root, monkeypatch, nonbloc
 
 
 def test_ensemble_keeps_maps_stable_while_scoring(root, monkeypatch, nonblocking_locks):
-    original = score.score_benchmark
+    kind = score.BENCHMARKS["p1447"].kind
+    original = score.SCORERS[kind]
 
     def interrupt(*args):
         with pytest.raises(BlockingIOError):
             ensemble.build("shared", ["readerv3", "v8in"], ["p1447"])
         return original(*args)
 
-    monkeypatch.setattr(score, "score_benchmark", interrupt)
+    monkeypatch.setitem(score.SCORERS, kind, interrupt)
     ensemble.run(["shared=readerv3,v8in"], ["p1447"])
     assert ensemble.build("shared", ["readerv3", "v8in"], ["p1447"])["maps"] == 2
 
@@ -446,3 +447,43 @@ def test_shared_ensemble_uses_the_same_calibration_and_training_flags(root, monk
     with pytest.raises(ensemble.EnsembleNameError, match="disagree"):
         score.score_benchmark("p1447", [name])
     assert (root / f"another/scores/p1447/{name}.json").read_bytes() == original
+
+
+def test_standalone_scoring_locks_only_the_current_ensemble(root, monkeypatch, nonblocking_locks):
+    members = ["readerv3", "v8in"]
+    assert ensemble.build("shared", members, ["p1447"])["maps"] == 2
+    monkeypatch.setenv("INKBENCH_PREDS", str(root / "results/preds"))
+    monkeypatch.setenv("INKBENCH_RESULTS", str(root / "other"))
+    original = score.reader_spec
+    seen = []
+
+    def resolve(name, plugins):
+        seen.append(name)
+        if name == "shared":
+            with pytest.raises(BlockingIOError):
+                with ensemble._locked(ensemble._map_lock(name)):
+                    pass
+        else:
+            with ensemble._locked(ensemble._map_lock("shared")):
+                pass
+        return original(name, plugins)
+
+    monkeypatch.setattr(score, "reader_spec", resolve)
+    monkeypatch.setattr(score, "available_readers", lambda: ["shared", "readerv3"])
+    score.score_benchmark("p1447")
+    assert seen == ["shared", "readerv3"]
+
+
+def test_standalone_scoring_releases_lock_on_failure(root, monkeypatch, nonblocking_locks):
+    members = ["readerv3", "v8in"]
+    assert ensemble.build("shared", members, ["p1447"])["maps"] == 2
+
+    def fail(*args):
+        with pytest.raises(BlockingIOError):
+            ensemble.build("shared", members, ["p1447"])
+        raise RuntimeError("interrupted score")
+
+    monkeypatch.setattr(score, "leakage", fail)
+    with pytest.raises(RuntimeError, match="interrupted score"):
+        score.score_benchmark("p1447", ["shared"])
+    assert ensemble.build("shared", members, ["p1447"])["maps"] == 2

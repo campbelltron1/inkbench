@@ -220,7 +220,8 @@ the scorer. The prediction maps of the nine readers, `ink9_s43` and the three en
 When two runs share `INKBENCH_PREDS`, use a distinct name for each ensemble. Rebuild it with its original
 `INKBENCH_RESULTS`. Once the build has finished, a separate results directory can score the maps using the
 reserved ensemble's calibration and member training flags. If a local ensemble has different members, scoring
-stops to protect its scores.
+stops to protect its scores. Scoring holds a shared lock on each reserved ensemble while it reads the maps
+and writes the scores. A rebuild of that ensemble waits for scoring to finish.
 
 InkBench reserves the name before writing the first map, so a prediction worker using another
 results directory cannot replace it. Keep `.ensemble-map-locks` with the predictions and `.ensemble-score-locks`

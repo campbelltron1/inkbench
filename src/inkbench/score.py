@@ -416,6 +416,27 @@ def score_external(bench_name: str) -> dict:
 def score_benchmark(bench_name: str, readers: Optional[list[str]] = None, plugins: Optional[dict] = None) -> dict:
     """Score ``readers`` (default: every reader with predictions) on every protocol of ``bench_name``; returns
     {reader: {protocol: benchmark mean}}."""
+    from contextlib import ExitStack
+
+    from .ensemble import _locked, _map_lock
+
+    with ExitStack() as locks:
+        def locked_spec(name, plugins):
+            # The previous reader's scores have been published. Hold only one
+            # map lock at a time, from resolution through score publication.
+            locks.close()
+            directory = _map_lock(name)
+            # Legacy predictions can be mounted read-only without a reservation.
+            if directory.is_dir():
+                locks.enter_context(_locked(directory, shared=True))
+            return reader_spec(name, plugins)
+
+        return _score_benchmark(bench_name, readers, plugins, reader_spec=locked_spec)
+
+
+def _score_benchmark(bench_name: str, readers: Optional[list[str]], plugins: Optional[dict] = None,
+                     *, reader_spec=reader_spec) -> dict:
+    """Ensemble builds already own the exclusive map lock when they call this directly."""
     bench = BENCHMARKS[bench_name]
     plugins = plugins or {}
     out_dir = paths.results() / "scores" / bench_name
