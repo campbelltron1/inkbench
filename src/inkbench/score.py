@@ -16,8 +16,8 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Optional
 
 import numpy as np
@@ -415,25 +415,40 @@ def score_external(bench_name: str) -> dict:
     return out
 
 
-def _write_external(path: Path, scores: dict) -> None:
-    if not scores:
-        # Withdraw stale published results, but leave old reader scores alone.
-        if path.is_file():
-            try:
-                previous = json.loads(path.read_text())
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                LOG.warning("Leaving unrecognized score file %s in place", path)
-                return
-            if isinstance(previous, dict) and previous and all(key.startswith("ext:") for key in previous):
-                path.unlink()
+def _withdraw_external(path: Path) -> None:
+    """Withdraw stale published results, but leave old reader scores alone."""
+    if not path.is_file():
         return
+    try:
+        previous = json.loads(path.read_text())
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        LOG.warning("Leaving unrecognized score file %s in place", path)
+        return
+    if isinstance(previous, dict) and previous and all(key.startswith("ext:") for key in previous):
+        path.unlink()
+
+
+def _write_external(path: Path, scores: dict) -> None:
+    import fcntl
 
     saved = {reader: {tag: value if math.isfinite(value) else None for tag, value in segments.items()}
              for reader, segments in scores.items()}
-    with TemporaryDirectory(dir=path.parent) as tmp:
-        pending = Path(tmp) / path.name
-        pending.write_text(json.dumps(saved, indent=1, allow_nan=False))
-        pending.replace(path)
+    pending = path.with_name(f".{path.name}.staging")
+    fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        # Only one writer may reuse or discard a staging file left by a killed process.
+        pending.unlink(missing_ok=True)
+        if not saved:
+            _withdraw_external(path)
+            return
+        try:
+            pending.write_text(json.dumps(saved, indent=1, allow_nan=False))
+            pending.replace(path)
+        finally:
+            pending.unlink(missing_ok=True)
+    finally:
+        os.close(fd)
 
 
 def score_benchmark(bench_name: str, readers: Optional[list[str]] = None, plugins: Optional[dict] = None) -> dict:

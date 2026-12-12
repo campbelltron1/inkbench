@@ -30,9 +30,13 @@ def _scores(bench: str) -> dict[str, dict]:
     # Look up the actual output path. Case-insensitive volumes can retain an
     # older spelling, while a distinct _EXTERNAL.json may be a legacy reader.
     external = d / f"{paths.EXTERNAL_SCORE_NAME}.json"
-    if external.is_file():
+    if not external.is_file():
+        return out
+    try:
         scores = json.loads(external.read_text())
-        out[paths.EXTERNAL_SCORE_NAME] = {k: v for k, v in scores.items() if k.startswith("ext:")}
+    except FileNotFoundError:
+        return out  # A rescore may have withdrawn the summary since the file check.
+    out[paths.EXTERNAL_SCORE_NAME] = {k: v for k, v in scores.items() if k.startswith("ext:")}
     return out
 
 
