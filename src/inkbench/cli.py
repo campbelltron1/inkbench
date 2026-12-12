@@ -100,15 +100,16 @@ def cmd_score(a: argparse.Namespace) -> int:
 
 
 def cmd_ensemble(a: argparse.Namespace) -> int:
-    from .ensemble import parse, run
+    from .ensemble import EnsembleNameError, parse, run
 
     specs = a.specs or list(ENSEMBLES)
-    for s in specs:
-        try:
+    try:
+        for s in specs:
             parse(s)
-        except ValueError as e:
-            raise SystemExit(str(e)) from None
-    print(json.dumps(run(specs, _benches(a.bench)), indent=1, default=float))
+        result = run(specs, _benches(a.bench))
+    except EnsembleNameError as e:
+        raise SystemExit(str(e)) from None
+    print(json.dumps(result, indent=1, default=float))
     return 0
 
 

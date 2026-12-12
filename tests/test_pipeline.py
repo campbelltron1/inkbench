@@ -4,6 +4,7 @@ Two readers' raw maps are laid out as ``inkbench predict`` writes them; the read
 inksweep's registry (no weights are loaded).
 """
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -96,3 +97,64 @@ def test_command_line(root, capsys):
     assert "| p1447 | hf_mask * | v8in |" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         cli.main(["score", "--bench", "nope"])
+
+
+def _files(directory):
+    return {p.relative_to(directory): p.read_bytes() for p in directory.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("spec", ["   =readerv3,v8in", " readerv3 =readerv3,v8in"])
+def test_ensemble_cli_rejects_invalid_trimmed_name(root, spec):
+    results = root / "results"
+    before = _files(results)
+    with pytest.raises(SystemExit, match="an ensemble is NAME="):
+        cli.main(["ensemble", "--bench", "p1447", spec])
+    assert _files(results) == before
+
+
+def test_ensemble_cli_allows_trimmed_name_and_rebuild(root):
+    for name in (" ens_trimmed ", "ens_trimmed"):
+        assert cli.main(["ensemble", "--bench", "p1447", f"{name}= readerv3, v8in "]) == 0
+        assert ensemble.registered() == {"ens_trimmed": ["readerv3", "v8in"]}
+
+
+@pytest.mark.parametrize("kind, name", [
+    ("member", "ReaderV3"),
+    ("other_reader", "Existing"),
+    ("previous_ensemble", "Existing"),
+    ("unicode", "Cafe\u0301"),
+    ("scores", "Existing"),
+    ("blocks", "Existing"),
+])
+def test_ensemble_respects_output_filesystem_names(root, kind, name):
+    results = root / "results"
+    ink = results / "preds/PHerc1447/w060/ink"
+    if kind == "member":
+        existing, requested = ink / "readerv3", ink / name
+    elif kind in ("scores", "blocks"):
+        suffix = ".json" if kind == "scores" else ".npz"
+        existing = results / kind / "p1447" / f"existing{suffix}"
+        existing.parent.mkdir(parents=True)
+        existing.write_bytes(b"original")
+        requested = existing.with_name(name + suffix)
+    else:
+        spelling = "Café" if kind == "unicode" else "existing"
+        existing, requested = ink / spelling, ink / name
+        if kind == "previous_ensemble":
+            ensemble.run([f"{spelling}=readerv3,v8in"], ["p1447"])
+        else:
+            existing.mkdir()
+            (existing / "keep").write_text("original")
+
+    before = _files(results)
+    args = ["ensemble", "--bench", "p1447", f"{name}=readerv3,v8in"]
+    if requested.exists() and requested.samefile(existing):
+        with pytest.raises(SystemExit, match="aliases existing output"):
+            cli.main(args)
+        assert _files(results) == before
+    else:
+        assert cli.main(args) == 0
+        assert requested.exists() and not requested.samefile(existing)
+        for path, data in before.items():
+            if path != Path("ensembles.json"):
+                assert (results / path).read_bytes() == data

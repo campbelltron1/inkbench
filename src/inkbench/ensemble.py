@@ -68,13 +68,18 @@ def ensemble_spec(name: str):
     return get_reader(BASE_READER).with_options(name=name)
 
 
+class EnsembleNameError(ValueError):
+    """An invalid ensemble definition or an output name collision."""
+
+
 def parse(text: str) -> tuple[str, list[str]]:
     """``NAME=reader,reader,...`` -> (name, members)."""
     name, sep, rest = text.partition("=")
+    name = name.strip()
     members = [m.strip() for m in rest.split(",") if m.strip()]
     if not sep or not name or len(members) < 2 or name in members or len(set(members)) != len(members):
-        raise ValueError(f"{text!r}: an ensemble is NAME=reader,reader[,...] with two or more distinct members")
-    return name.strip(), members
+        raise EnsembleNameError(f"{text!r}: an ensemble is NAME=reader,reader[,...] with two or more distinct members")
+    return name, members
 
 
 def stretch_z(m: np.ndarray, valid: np.ndarray) -> np.ndarray:
@@ -101,6 +106,14 @@ def combine(maps: Sequence[np.ndarray], min_valid: int = MIN_VALID_PX) -> Option
     return out
 
 
+def _check_output_aliases(outputs: Sequence[Path]) -> None:
+    # A lookup may find a different spelling on case-insensitive or Unicode-
+    # normalizing volumes. Check the directory entry before replacing any files.
+    for output in outputs:
+        if output.exists() and not any(entry.name == output.name for entry in output.parent.iterdir()):
+            raise EnsembleNameError(f"ensemble output {output} aliases existing output on this filesystem")
+
+
 def build(name: str, members: Sequence[str], bench_names: Optional[Sequence[str]] = None) -> dict[str, int]:
     """Write the ensemble's raw maps for every input (both orientations where the members have them)."""
     import tifffile
@@ -110,8 +123,10 @@ def build(name: str, members: Sequence[str], bench_names: Optional[Sequence[str]
     from .score import _map, reader_spec
 
     specs = [reader_spec(m) for m in members]
+    inputs = inputs_for(list(bench_names or BENCHMARKS), both_orientations=True)
+    _check_output_aliases([inp.pred_dir / "ink" / name for inp in inputs])
     made = skipped = 0
-    for inp in inputs_for(list(bench_names or BENCHMARKS), both_orientations=True):
+    for inp in inputs:
         for orientation in inp.orientations:
             maps = [_map(inp, sp, orientation) for sp in specs]
             if any(m is None for m in maps):
@@ -142,6 +157,12 @@ def run(texts: Sequence[str], bench_names: Optional[Sequence[str]] = None) -> di
         existing = registered().get(name)
         if existing is not None and existing != members:
             _record(name, members)                       # raises with the explanation
+        results = paths.results()
+        _check_output_aliases([
+            results / folder / bench / f"{name}.{extension}"
+            for bench in benches
+            for folder, extension in (("scores", "json"), ("blocks", "npz"))
+        ])
         built = build(name, members, benches)
         if built["maps"] == 0:
             raise RuntimeError(f"{name}: no input has maps of every member {members}; run "
