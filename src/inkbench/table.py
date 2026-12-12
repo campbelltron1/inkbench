@@ -12,7 +12,7 @@ from typing import Optional, Sequence
 import numpy as np
 
 from . import paths
-from .bootstrap import bootstrap_ci, paired_bootstrap
+from .bootstrap import benchmark_stat, bootstrap_ci, paired_bootstrap
 from .catalog import BENCHMARKS
 from .published import PUBLISHED, verdict
 from .score import load_blocks
@@ -147,9 +147,16 @@ def render(reference: str = "readerv3", n_boot: int = 2000) -> str:
             cells = []
             for p in b.protocols:
                 m = sc[r].get(p, {}).get("mean")
-                ci = bootstrap_ci([s for _, s in load_blocks(name, r, p)], n_boot=min(n_boot, 500)) \
-                    if m is not None else [None, None]
-                cells.append(f"{_fmt(m)} [{_fmt(ci[0])}, {_fmt(ci[1])}]" if m is not None else "-")
+                if m is None or not np.isfinite(m):
+                    cells.append("-")
+                    continue
+                segments = [s for _, s in load_blocks(name, r, p)]
+                ci = bootstrap_ci(segments, n_boot=min(n_boot, 500))
+                if np.isfinite(ci).all():
+                    cells.append(f"{_fmt(m)} (block mean {_fmt(benchmark_stat(segments))} "
+                                 f"[{_fmt(ci[0])}, {_fmt(ci[1])}])")
+                else:
+                    cells.append(f"{_fmt(m)} [-, -]")
             out.append(f"| {r} | " + " | ".join(cells) + f" | {leak_cell(sc[r], b.protocols)} |")
         ext = sc.get("_external")
         if ext:

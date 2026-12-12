@@ -146,7 +146,7 @@ def hp_blocks(hp_pred: np.ndarray, hp_key: np.ndarray, mask: np.ndarray, block: 
 
 def benchmark_stat(segs: Sequence[SegBlocks]) -> float:
     vals = [s.stat() for s in segs]
-    vals = [v for v in vals if v == v]
+    vals = [v for v in vals if np.isfinite(v)]
     return float(np.mean(vals)) if vals else float("nan")
 
 
