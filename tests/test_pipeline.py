@@ -421,3 +421,28 @@ def test_ensemble_reservation_retry(root, monkeypatch, fail_at):
     assert ensemble.registered() == {}
     assert not list((root / "results/preds").glob("*/*/ink/shared"))
     assert ensemble.build("shared", members, ["p1447"])["maps"] == 2
+
+
+@pytest.mark.parametrize("name", ["custom", "hecate"])
+def test_shared_ensemble_uses_the_same_calibration_and_training_flags(root, monkeypatch, name):
+    members = ["readerv3", "v8in"]
+    if name == "hecate":
+        # An older registry may use a name that also identifies a built-in.
+        ensemble._record(name, members)
+    assert ensemble.build(name, members, ["p1447"])["maps"] == 2
+    expected = score.score_benchmark("p1447", [name])
+    original = (root / f"results/scores/p1447/{name}.json").read_bytes()
+    monkeypatch.setenv("INKBENCH_PREDS", str(root / "results/preds"))
+    monkeypatch.setenv("INKBENCH_RESULTS", str(root / "another"))
+    assert ensemble.registered() == {}
+    assert score.reader_spec(name).calibration == ensemble.ensemble_spec(name).calibration
+    assert score.score_benchmark("p1447", [name], {name: "unused.py"}) == expected
+    assert (root / f"another/scores/p1447/{name}.json").read_bytes() == original
+    if (root / "results/preds/PHerc1447/w058/ink" / name.upper()).exists():
+        with pytest.raises(ensemble.EnsembleNameError, match="aliases"):
+            score.reader_spec(name.upper())
+
+    ensemble._record(name, ["readerv3", "readerv2"])
+    with pytest.raises(ensemble.EnsembleNameError, match="disagree"):
+        score.score_benchmark("p1447", [name])
+    assert (root / f"another/scores/p1447/{name}.json").read_bytes() == original

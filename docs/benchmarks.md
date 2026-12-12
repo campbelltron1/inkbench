@@ -217,8 +217,12 @@ the scorer. The prediction maps of the nine readers, `ink9_s43` and the three en
 
 ## Sharing prediction maps
 
-When two runs share `INKBENCH_PREDS`, use a distinct name for each ensemble. Build and score it with its original
-`INKBENCH_RESULTS`. InkBench reserves the name before writing the first map, so a prediction worker using another
+When two runs share `INKBENCH_PREDS`, use a distinct name for each ensemble. Rebuild it with its original
+`INKBENCH_RESULTS`. Once the build has finished, a separate results directory can score the maps using the
+reserved ensemble's calibration and member training flags. If a local ensemble has different members, scoring
+stops to protect its scores.
+
+InkBench reserves the name before writing the first map, so a prediction worker using another
 results directory cannot replace it. Keep `.ensemble-map-locks` with the predictions and `.ensemble-score-locks`
 with the results. Copying these hidden directories copies the reservations. Use a fresh results directory for an
 independent run. All writers must use this version and a filesystem supporting POSIX advisory locks.

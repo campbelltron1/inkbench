@@ -221,6 +221,22 @@ def _map_owner(name: str) -> Optional[dict]:
     return owner
 
 
+def scoring_members(name: str) -> Optional[list[str]]:
+    """Read ensemble membership from the map volume, including when scoring in a fresh results directory."""
+    owner = _map_owner(name)
+    local = registered().get(name)
+    if owner is None:
+        return local  # pre-reservation ensemble
+    if owner["name"] != name:
+        raise EnsembleNameError(f"{name!r} aliases an ensemble map. Use {owner['name']!r} to score it.")
+    members = owner.get("members")
+    if not isinstance(members, list) or not members or not all(isinstance(m, str) for m in members):
+        raise EnsembleNameError(f"Invalid ensemble members for {name!r} in the prediction directory")
+    if local is not None and local != members:
+        raise EnsembleNameError(f"Members of {name!r} in {registry_path()} disagree with the prediction directory")
+    return members
+
+
 def _reserve_maps(name: str, members: list[str]) -> None:
     """Pair the two locked directories without relying on absolute paths or device IDs."""
     previous = _map_owner(name)
