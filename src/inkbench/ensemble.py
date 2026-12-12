@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional, Sequence
@@ -69,8 +70,7 @@ def _record(name: str, members: list[str], built: Optional[dict] = None, scores:
         rec = reg.setdefault(name, {})
         if rec.get("members", members) != members:
             raise EnsembleNameError(
-                f"{name} is already an ensemble of {rec['members']} in {path}; pick another name "
-                f"(or delete its entry and its maps, ink/{name}/, under {paths.preds()})"
+                f"{name} is already an ensemble of {rec['members']} in {path}; pick another name"
             )
         rec["members"] = members
         if built is not None:
@@ -125,7 +125,7 @@ def combine(maps: Sequence[np.ndarray], min_valid: int = MIN_VALID_PX) -> Option
     return out
 
 
-def _check_outputs(name: str, registered_name: bool) -> None:
+def _check_outputs(name: str, registered_name: bool, *, reserve_existing: bool = False) -> None:
     from inksweep.readers import builtin_readers
 
     # Scoring resolves registered ensembles before built-ins, even if the
@@ -136,7 +136,9 @@ def _check_outputs(name: str, registered_name: bool) -> None:
     # A name in ensembles.json affects scoring across all benchmarks, even
     # when this invocation is building just one subset.
     preds = paths.preds()
-    outputs = [folder / name for pattern in ("*/*/ink", "*/*/crop_*/ink") for folder in preds.glob(pattern)]
+    maps = {folder / name for pattern in ("*/*/ink", "*/*/crop_*/ink") for folder in preds.glob(pattern)}
+    outputs = sorted(maps)
+    reserved = (_map_lock(name) / "owner.json").is_file()
     results = paths.results()
     outputs.extend(folder / f"{name}.{ext}" for kind, ext in (("scores", "json"), ("blocks", "npz"))
                    for folder in (results / kind).glob("*") if folder.is_dir())
@@ -148,6 +150,11 @@ def _check_outputs(name: str, registered_name: bool) -> None:
             raise EnsembleNameError(f"ensemble output {output} aliases existing output on this filesystem")
         if not registered_name:
             raise EnsembleNameError(f"{output} already exists without a matching ensemble. Pick another name.")
+        if output in maps and not reserve_existing and not reserved:
+            raise EnsembleNameError(
+                f"{output} has no ensemble reservation. Check INKBENCH_PREDS and INKBENCH_RESULTS. "
+                f"If these are the original ensemble maps, run inkbench reserve-ensemble {name!r} first."
+            )
 
 
 def _build(name: str, members: Sequence[str], bench_names: Optional[Sequence[str]],
@@ -179,11 +186,12 @@ def _build(name: str, members: Sequence[str], bench_names: Optional[Sequence[str
                 continue
             side = "reading" if orientation == inp.reading else "blind"
             dst = inp.pred_dir / "ink" / name / "raw" / side / f"{depth_tag(DEPTH)}.tif"
-            # Record the members before the first write so interrupted builds
-            # can resume. No usable member maps means no new registry entry.
-            if not registered_name:
-                _record(name, members)
-                registered_name = True
+            # Reserve on the shared prediction volume before publishing any
+            # maps. An empty build should not take the name.
+            if made == 0:
+                _reserve_maps(name, members)
+                if not registered_name:
+                    _record(name, members)
             dst.parent.mkdir(parents=True, exist_ok=True)
             tmp = dst.with_name(f".{dst.stem}.{os.getpid()}.tmp.tif")
             tifffile.imwrite(tmp, out)
@@ -198,6 +206,40 @@ def _map_lock(name: str) -> Path:
     return paths.preds() / ".ensemble-map-locks" / name
 
 
+def _score_lock(name: str) -> Path:
+    return paths.results() / ".ensemble-score-locks" / name
+
+
+def _map_owner(name: str) -> Optional[dict]:
+    path = _map_lock(name) / "owner.json"
+    try:
+        owner = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    if not isinstance(owner, dict) or not owner.get("name"):
+        raise EnsembleNameError(f"Invalid ensemble reservation in {path}")
+    return owner
+
+
+def _reserve_maps(name: str, members: list[str]) -> None:
+    """Pair the two locked directories without relying on absolute paths or device IDs."""
+    previous = _map_owner(name)
+    key = _score_lock(name) / "id"
+    try:
+        identity = key.read_text()
+    except FileNotFoundError:
+        if previous is not None:
+            raise EnsembleNameError(f"Map path for {name!r} is reserved by another results directory") from None
+        # Persist the key first so an interrupted reservation can be retried.
+        identity = uuid.uuid4().hex
+        atomic_write_text(key, identity)
+    claim = dict(name=name, members=members, id=identity)
+    if previous is None:
+        atomic_write_text(_map_lock(name) / "owner.json", json.dumps(claim))
+    elif previous != claim:
+        raise EnsembleNameError(f"Map path for {name!r} is reserved by another ensemble. Pick another name.")
+
+
 def _alias(lock: Path, other: str) -> bool:
     if other in {"", ".", ".."} or "/" in other or "\0" in other:
         return False
@@ -210,6 +252,11 @@ def reader_map_lock(name: str):
     """Allow prediction workers on different inputs, but exclude ensemble builds of this name."""
     maps = _map_lock(name)
     with _locked(maps, shared=True):
+        # The ensemble may belong to a different INKBENCH_RESULTS. Keep
+        # checking the local registry too for ensembles built before this lock.
+        owner = _map_owner(name)
+        if owner is not None:
+            raise EnsembleNameError(f"Reader {name!r} uses a map path reserved by ensemble {owner['name']!r}")
         for other in registered():
             if _alias(maps, other):
                 raise EnsembleNameError(f"Reader {name!r} uses a map path reserved by ensemble {other!r}")
@@ -220,8 +267,8 @@ def reader_map_lock(name: str):
 def _lock_outputs(name: str):
     # Let each filesystem determine which spellings collide. Keep these
     # directories so waiters and future builds always lock the same inode.
-    scores = paths.results() / ".ensemble-score-locks" / name
     maps = _map_lock(name)
+    scores = _score_lock(name)
     with _locked(scores), _locked(maps):
         registry = registered()
         # A map-only build may have no scores yet, and the two volumes can
@@ -230,6 +277,15 @@ def _lock_outputs(name: str):
             if _alias(scores, other) or _alias(maps, other):
                 raise EnsembleNameError(f"{name!r} aliases existing output for ensemble {other!r}")
         yield registry.get(name)
+
+
+def reserve_existing(name: str) -> None:
+    """Reserve one pre-upgrade ensemble using its original results and prediction directories."""
+    with _lock_outputs(name) as members:
+        if members is None:
+            raise EnsembleNameError(f"No ensemble {name!r} registered in {registry_path()}")
+        _check_outputs(name, True, reserve_existing=True)
+        _reserve_maps(name, members)
 
 
 def build(name: str, members: Sequence[str], bench_names: Optional[Sequence[str]] = None) -> dict[str, int]:

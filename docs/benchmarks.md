@@ -215,6 +215,18 @@ checked; a level counts only with its `GATED.json`), downloads through `.part` f
 what it chose in each segment's `segment.json`: about 24 GB, plus about 5 GB of label-transfer caches written by
 the scorer. The prediction maps of the nine readers, `ink9_s43` and the three ensembles take about 55 GB.
 
+## Sharing prediction maps
+
+When two runs share `INKBENCH_PREDS`, use a distinct name for each ensemble. Build and score it with its original
+`INKBENCH_RESULTS`. InkBench reserves the name before writing the first map, so a prediction worker using another
+results directory cannot replace it. Keep `.ensemble-map-locks` with the predictions and `.ensemble-score-locks`
+with the results. Copying these hidden directories copies the reservations. Use a fresh results directory for an
+independent run. All writers must use this version and a filesystem supporting POSIX advisory locks.
+
+For maps built before reservations were introduced, set `INKBENCH_RESULTS` and `INKBENCH_PREDS` to the original
+pair and run `inkbench reserve-ensemble NAME` for each ensemble before sharing or rebuilding it. Check the paths
+first. The command trusts the selected registry, writes only reservation metadata and can be repeated.
+
 ## Outputs
 
 Under `$INKBENCH_ROOT` (or the folders set by `INKBENCH_DATA`, `INKBENCH_RESULTS`, `INKBENCH_PREDS`,

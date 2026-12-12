@@ -198,6 +198,12 @@ def test_ensemble_resumes_after_first_map(root, monkeypatch):
     original = first_map.read_bytes()
     assert ensemble.registered() == {"resumable": ["readerv3", "v8in"]}
 
+    with monkeypatch.context() as second:
+        second.setenv("INKBENCH_PREDS", str(root / "results/preds"))
+        second.setenv("INKBENCH_RESULTS", str(root / "second"))
+        with pytest.raises(ensemble.EnsembleNameError, match="reserved"):
+            with ensemble.reader_map_lock("resumable"):
+                pytest.fail("prediction writer admitted during recovery")
     assert cli.main(args) == 0
     assert first_map.read_bytes() == original
     assert (root / "results/scores/p1447/resumable.json").is_file()
@@ -207,6 +213,8 @@ def test_ensemble_without_member_maps_does_not_claim_name(root):
     with pytest.raises(RuntimeError, match="no input has maps"):
         cli.main(["ensemble", "--bench", "p1447", "empty=readerv2,v8in"])
     assert ensemble.registered() == {}
+    with ensemble.reader_map_lock("empty"):
+        pass
 
 
 def test_registered_ensemble_can_add_a_benchmark(root, monkeypatch):
@@ -329,3 +337,87 @@ def test_registered_name_is_reserved_before_files_exist(root):
         assert list(ensemble.registered()) == ["shared"]
     else:
         assert ensemble.build("SHARED", members, ["p1447"])["maps"] == 2
+
+
+@pytest.mark.parametrize("other", ["shared", "SHARED"])
+def test_ensemble_reservation_follows_the_predictions(root, monkeypatch, other):
+    members = ["readerv3", "v8in"]
+    preds = root / "results/preds"
+    monkeypatch.setenv("INKBENCH_PREDS", str(preds))
+    assert ensemble.build("shared", members, ["p1447"])["maps"] == 2
+    original = _files(preds)
+    with monkeypatch.context() as second:
+        second.setenv("INKBENCH_RESULTS", str(root / "second"))
+        assert ensemble.registered() == {}
+        if (preds / "PHerc1447/w058/ink" / other).exists():
+            with pytest.raises(ensemble.EnsembleNameError, match="reserved"):
+                with ensemble.reader_map_lock(other):
+                    pytest.fail("prediction writer admitted")
+            # A matching entry in a different registry does not grant ownership.
+            ensemble._record("shared", members)
+            with pytest.raises(ensemble.EnsembleNameError, match="reserved"):
+                ensemble.build("shared", members, ["p1447"])
+        else:
+            with ensemble.reader_map_lock(other):
+                pass
+    assert _files(preds) == original
+    assert ensemble.build("shared", members, ["p1447"])["maps"] == 2
+
+
+def test_reserve_legacy_ensemble_before_sharing(root, monkeypatch):
+    members = ["readerv3", "v8in"]
+    ensemble._record("legacy", members)
+    registry = ensemble.registry_path().read_bytes()
+    preds = root / "results/preds"
+    path = preds / "PHerc1447/w058/ink/legacy/raw/reading/d+00.tif"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"existing map")
+    with pytest.raises(SystemExit, match="No ensemble"):
+        cli.main(["reserve-ensemble", "unknown"])
+    for _ in range(2):
+        assert cli.main(["reserve-ensemble", "legacy"]) == 0
+    assert ensemble.registry_path().read_bytes() == registry
+    with monkeypatch.context() as second:
+        second.setenv("INKBENCH_PREDS", str(preds))
+        second.setenv("INKBENCH_RESULTS", str(root / "second"))
+        with pytest.raises(ensemble.EnsembleNameError, match="reserved"):
+            with ensemble.reader_map_lock("legacy"):
+                pytest.fail("writer admitted")
+        ensemble._record("legacy", members)
+        with pytest.raises(SystemExit, match="reserved"):
+            cli.main(["reserve-ensemble", "legacy"])
+    assert path.read_bytes() == b"existing map"
+    assert ensemble.build("legacy", members, ["p1447"])["maps"] == 2
+
+
+def test_switching_predictions_cannot_replace_unrelated_maps(root, monkeypatch):
+    members = ["readerv3", "v8in"]
+    monkeypatch.setenv("INKBENCH_PREDS", str(root / "first"))
+    ensemble._record("shared", members)
+    assert cli.main(["reserve-ensemble", "shared"]) == 0
+    monkeypatch.delenv("INKBENCH_PREDS")
+    path = root / "results/preds/PHerc1447/w058/ink/shared/raw/reading/d+00.tif"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"unrelated reader")
+    with pytest.raises(ensemble.EnsembleNameError, match="no ensemble reservation"):
+        ensemble.build("shared", members, ["p1447"])
+    assert path.read_bytes() == b"unrelated reader"
+
+
+@pytest.mark.parametrize("fail_at", ["owner.json", "ensembles.json"])
+def test_ensemble_reservation_retry(root, monkeypatch, fail_at):
+    write = ensemble.atomic_write_text
+
+    def interrupt(path, text):
+        if path.name == fail_at:
+            raise OSError("interrupted reservation")
+        return write(path, text)
+
+    members = ["readerv3", "v8in"]
+    with monkeypatch.context() as patch:
+        patch.setattr(ensemble, "atomic_write_text", interrupt)
+        with pytest.raises(OSError, match="interrupted reservation"):
+            ensemble.build("shared", members, ["p1447"])
+    assert ensemble.registered() == {}
+    assert not list((root / "results/preds").glob("*/*/ink/shared"))
+    assert ensemble.build("shared", members, ["p1447"])["maps"] == 2
