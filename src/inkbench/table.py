@@ -16,8 +16,8 @@ from . import paths
 from .bootstrap import bootstrap_ci, paired_bootstrap
 from .catalog import BENCHMARKS
 from .published import PUBLISHED, verdict
+from .report_files import publish
 from .score import load_blocks
-from .zio import atomic_write_text
 
 HIGHER_IS_BETTER = {"fa80_russo": False, "fa80_exact": False, "fa80_nieuwlaar": False}
 VERDICTS = ("PASS", "WARN", "FAIL", "INFO", "missing", "n/a")
@@ -184,20 +184,18 @@ def render(reference: str = "readerv3", n_boot: int = 2000) -> str:
     comp = comparisons(reference, n_boot)
     out += _comparison_lines(comp, reference, n_boot)
     text = "\n".join(out) + "\n"
-    root = paths.results()
-    reproduction_json = _reproduction_json(rep)
-    comparisons_json = _comparisons_json(comp)
-    atomic_write_text(root / "TABLE.md", text)
-    atomic_write_text(root / "REPRODUCTION.json", reproduction_json)
-    atomic_write_text(root / "COMPARISONS.json", comparisons_json)
+    publish(paths.results(), {
+        "TABLE.md": text,
+        "REPRODUCTION.json": _reproduction_json(rep),
+        "COMPARISONS.json": _comparisons_json(comp),
+    })
     return text
 
 
 def render_reproduction() -> str:
     """The reproduction table alone (fast: no bootstrap); writes REPRODUCTION.json."""
     rep = reproduction()
-    root = paths.results()
-    atomic_write_text(root / "REPRODUCTION.json", _reproduction_json(rep))
+    publish(paths.results(), {"REPRODUCTION.json": _reproduction_json(rep)})
     return "\n".join(_reproduction_lines(rep)) + "\n"
 
 
