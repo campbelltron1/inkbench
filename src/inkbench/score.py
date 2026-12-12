@@ -418,12 +418,18 @@ def score_benchmark(bench_name: str, readers: Optional[list[str]] = None, plugin
     {reader: {protocol: benchmark mean}}."""
     bench = BENCHMARKS[bench_name]
     plugins = plugins or {}
+    if readers:
+        for name in readers:
+            paths.check_score_name(name)
+    else:
+        # Older prediction folders may contain a reader using the reserved name.
+        readers = [n for n in available_readers() if n.casefold() != paths.EXTERNAL_SCORE_NAME]
     out_dir = paths.results() / "scores" / bench_name
     blk_dir = paths.results() / "blocks" / bench_name
     out_dir.mkdir(parents=True, exist_ok=True)
     blk_dir.mkdir(parents=True, exist_ok=True)
     summary = {}
-    for name in readers or available_readers():
+    for name in readers:
         spec = reader_spec(name, plugins)
         res, blocks = SCORERS[bench.kind](bench, spec)
         for proto, r in res.items():
@@ -441,7 +447,7 @@ def score_benchmark(bench_name: str, readers: Optional[list[str]] = None, plugin
         LOG.info("%s %s: %s", bench_name, name, summary[name])
     ext = score_external(bench_name)
     if ext:
-        (out_dir / "_external.json").write_text(json.dumps(ext, indent=1))
+        (out_dir / f"{paths.EXTERNAL_SCORE_NAME}.json").write_text(json.dumps(ext, indent=1))
     return summary
 
 
