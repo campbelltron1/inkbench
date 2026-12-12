@@ -50,6 +50,15 @@ class ReaderRef:
         return ReaderRef(name, plugin, tuple(c for c in ck.replace(",", "+").split("+") if c))
 
 
+def validate_reader_names(readers: Sequence[ReaderRef]) -> None:
+    """Each worker keys its specs and output directories by reader name."""
+    seen: set[str] = set()
+    for ref in readers:
+        if ref.name in seen:
+            raise ValueError(f"duplicate reader name {ref.name!r}. Give each prediction reader a distinct name.")
+        seen.add(ref.name)
+
+
 def build_spec(ref: ReaderRef):
     """(ReaderSpec, checkpoint paths) for a ReaderRef; built-in weights come sha256-verified from the cache."""
     from inksweep.readers import get_reader, load_plugin
@@ -160,6 +169,7 @@ def run(inputs: Sequence[Input], readers: Sequence[ReaderRef], gpus: Sequence[st
     """Predict every (input, reader) not done yet on the CUDA devices ``gpus`` (see :func:`devices`); inputs are dealt
     to the devices largest first. One failing pair is recorded and the rest still run; the stage then raises so the
     run is visibly incomplete (rerun resumes)."""
+    validate_reader_names(readers)
     specs = [build_spec(r)[0] for r in readers]          # fetch / verify weights once, before the workers start
     todo = [i for i in inputs if not all(_is_done(i, sp, mode) for sp in specs)]
     if not todo:

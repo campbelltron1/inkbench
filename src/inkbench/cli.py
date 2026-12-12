@@ -79,10 +79,16 @@ def cmd_fetch(a: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_predict(a: argparse.Namespace) -> int:
+def cmd_predict(a: argparse.Namespace, *, fetch: bool = False) -> int:
     from . import inputs, predict
 
     refs = [predict.ReaderRef(t) for t in _readers(a.readers)] + [predict.ReaderRef.parse(t) for t in a.plugin]
+    try:
+        predict.validate_reader_names(refs)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
+    if fetch:
+        cmd_fetch(a)
     inp = inputs.inputs_for(_benches(a.bench))
     print(f"{len(inp)} inputs x {len(refs)} readers")
     predict.run(inp, refs, predict.devices(a.gpus), mode="exact")       # the reference numerics only
@@ -138,8 +144,7 @@ def cmd_compare(a: argparse.Namespace) -> int:
 
 
 def cmd_all(a: argparse.Namespace) -> int:
-    cmd_fetch(a)
-    cmd_predict(argparse.Namespace(**{**vars(a), "readers": a.predict_readers}))
+    cmd_predict(argparse.Namespace(**{**vars(a), "readers": a.predict_readers}), fetch=True)
     cmd_score(a)
     cmd_ensemble(argparse.Namespace(**{**vars(a), "specs": []}))
     return cmd_table(a)
