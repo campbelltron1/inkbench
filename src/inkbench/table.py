@@ -147,16 +147,13 @@ def render(reference: str = "readerv3", n_boot: int = 2000) -> str:
             cells = []
             for p in b.protocols:
                 m = sc[r].get(p, {}).get("mean")
-                if m is None or not np.isfinite(m):
-                    cells.append("-")
-                    continue
-                segments = [s for _, s in load_blocks(name, r, p)]
+                segments = [s for _, s in load_blocks(name, r, p)] if m is not None else []
                 ci = bootstrap_ci(segments, n_boot=min(n_boot, 500))
                 if np.isfinite(ci).all():
                     cells.append(f"{_fmt(m)} (block mean {_fmt(benchmark_stat(segments))} "
                                  f"[{_fmt(ci[0])}, {_fmt(ci[1])}])")
-                else:
-                    cells.append(f"{_fmt(m)} [-, -]")
+                    continue
+                cells.append(f"{_fmt(m)} [{_fmt(ci[0])}, {_fmt(ci[1])}]" if m is not None else "-")
             out.append(f"| {r} | " + " | ".join(cells) + f" | {leak_cell(sc[r], b.protocols)} |")
         ext = sc.get("_external")
         if ext:
