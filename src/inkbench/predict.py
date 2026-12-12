@@ -96,6 +96,9 @@ def _skipped_map_marker(raw_map: Path) -> Path:
 
 def score_map(inp: Input, spec, orientation: str, render_shape: tuple[int, int]) -> np.ndarray:
     """The reference 8-bit map of ``spec`` on ``inp`` for ``orientation``, on the render grid."""
+    import struct
+    import zlib
+
     import cv2
     import tifffile
 
@@ -103,7 +106,21 @@ def score_map(inp: Input, spec, orientation: str, render_shape: tuple[int, int])
     path = _done(inp, spec.name, side)
     if _skipped_map_marker(path).is_file():
         raise FileNotFoundError(path)
-    raw = tifffile.imread(path).astype(np.float32)
+    try:
+        raw = tifffile.imread(path)
+    except FileNotFoundError:
+        raise  # Missing orientations are optional.
+    except (OSError, RuntimeError, ValueError, IndexError, struct.error, zlib.error) as exc:
+        raise RuntimeError(f"{path}: cannot read raw prediction TIFF: {exc}") from exc
+    if raw.ndim != 2 or not raw.size:
+        raise RuntimeError(f"{path}: expected a 2D raw prediction TIFF, got shape {raw.shape}")
+    if raw.dtype.kind not in "buif":
+        raise RuntimeError(f"{path}: expected real-valued raw prediction samples, got {raw.dtype}")
+    # Check the values that reach quantization, including overflow during conversion.
+    with np.errstate(over="ignore"):
+        raw = raw.astype(np.float32, copy=False)
+    if not np.isfinite(raw).all():
+        raise RuntimeError(f"{path}: raw prediction TIFF contains non-finite samples")
     q = to_reference_u8(raw, spec.reference_storage or "u8_round")
     if q.shape != tuple(render_shape):
         q = cv2.resize(q, (int(render_shape[1]), int(render_shape[0])), interpolation=cv2.INTER_LINEAR)

@@ -636,3 +636,38 @@ def test_interrupted_rebuild_requires_original_inputs(root, monkeypatch):
             ensemble.run(args, ["p1447"])
     ensemble.run(args, ["p1447"])
     assert report.read_bytes() == original
+
+
+@pytest.mark.parametrize("damage", ["codec", "rgb", "complex", "nan", "overflow"])
+def test_invalid_member_preserves_scores_until_repaired(root, damage):
+    args = ["pair=readerv3,v8in"]
+    score.score_benchmark("p1447", ["readerv3"])
+    initial = ensemble.run(args, ["p1447"])["pair"]["scores"]
+    results = root / "results"
+    raw = results / "preds/PHerc1447/w060/ink/readerv3/raw/reading/d+00.tif"
+    clean = raw.read_bytes()
+    if damage == "codec":
+        tifffile.imwrite(raw, np.ones((16, 16), np.float32), compression="zlib")
+        with tifffile.TiffFile(raw) as tiff:
+            offset = tiff.pages[0].dataoffsets[0]
+        with raw.open("r+b") as stream:
+            stream.seek(offset)
+            stream.write(b"\x00")
+    elif damage == "rgb":
+        tifffile.imwrite(raw, np.zeros((16, 16, 3), np.uint8), photometric="rgb")
+    else:
+        value = {"complex": 0.5 + 1j, "nan": np.nan, "overflow": 1e300}[damage]
+        tifffile.imwrite(raw, np.full((16, 16), value))
+
+    files = [results / f"{folder}/p1447/{name}.{ext}"
+             for name in ("readerv3", "pair") for folder, ext in (("scores", "json"), ("blocks", "npz"))]
+    before = {p: p.read_bytes() for p in [raw, *files]}
+    with pytest.raises(RuntimeError) as exc:
+        score.score_benchmark("p1447", ["readerv3"])
+    assert str(raw) in str(exc.value)
+    with pytest.raises(RuntimeError) as exc:
+        ensemble.run(args, ["p1447"])
+    assert str(raw) in str(exc.value)
+    assert {p: p.read_bytes() for p in before} == before
+    raw.write_bytes(clean)
+    assert ensemble.run(args, ["p1447"])["pair"]["scores"] == initial
