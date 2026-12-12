@@ -114,14 +114,18 @@ def _is_done(inp: Input, spec, mode: str) -> bool:
     from inksweep.tiling import depth_tag
 
     cfg = _cfg(inp, mode)
+    complete = True
     for o in inp.orientations:
         side = cfg.side(o)
         marker = inp.pred_dir / "ink" / spec.name / ".done" / f"{side}_{depth_tag(DEPTH)}.json"
-        if not (_done(inp, spec.name, side).is_file() and marker.is_file()):
-            return False
+        if not marker.is_file():
+            complete = False
+            continue
         if json.loads(marker.read_text()).get("digest") != cfg.digest(spec):
             raise RuntimeError(f"{marker}: made with other settings; delete {inp.pred_dir / 'ink' / spec.name}")
-    return True
+        if not _done(inp, spec.name, side).is_file():
+            complete = False
+    return complete
 
 
 def _worker(rank: int, device: str, my_inputs: list, results, readers: Sequence[ReaderRef], mode: str) -> None:
@@ -161,7 +165,12 @@ def run(inputs: Sequence[Input], readers: Sequence[ReaderRef], gpus: Sequence[st
     to the devices largest first. One failing pair is recorded and the rest still run; the stage then raises so the
     run is visibly incomplete (rerun resumes)."""
     specs = [build_spec(r)[0] for r in readers]          # fetch / verify weights once, before the workers start
-    todo = [i for i in inputs if not all(_is_done(i, sp, mode) for sp in specs)]
+    todo = []
+    for inp in inputs:
+        # A missing map must not hide a later reader's incompatible settings.
+        complete = [_is_done(inp, spec, mode) for spec in specs]
+        if not all(complete):
+            todo.append(inp)
     if not todo:
         LOG.info("all predictions present")
         return []
