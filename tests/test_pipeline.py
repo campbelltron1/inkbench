@@ -119,7 +119,6 @@ def test_ensemble_cli_allows_trimmed_name_and_rebuild(root):
 
 
 @pytest.mark.parametrize("kind, name", [
-    ("member", "ReaderV3"),
     ("other_reader", "Existing"),
     ("previous_ensemble", "Existing"),
     ("unicode", "Cafe\u0301"),
@@ -129,9 +128,7 @@ def test_ensemble_cli_allows_trimmed_name_and_rebuild(root):
 def test_ensemble_respects_output_filesystem_names(root, kind, name):
     results = root / "results"
     ink = results / "preds/PHerc1447/w060/ink"
-    if kind == "member":
-        existing, requested = ink / "readerv3", ink / name
-    elif kind in ("scores", "blocks"):
+    if kind in ("scores", "blocks"):
         suffix = ".json" if kind == "scores" else ".npz"
         existing = results / kind / "p1447" / f"existing{suffix}"
         existing.parent.mkdir(parents=True)
@@ -225,3 +222,24 @@ def test_registered_ensemble_can_add_a_benchmark(root, monkeypatch):
     assert old_score.read_bytes() == original
     assert (root / "results/scores/subset/incremental.json").is_file()
     assert set(ensemble._registry()["incremental"]["scores"]) == {"p1447", "subset"}
+
+
+@pytest.mark.parametrize("name", ["readerv2", "ReaderV2", "ReaderV3"])
+def test_ensemble_cannot_claim_builtin_name(root, name):
+    results = root / "results"
+    before = _files(results)
+    with pytest.raises(SystemExit, match="built-in reader"):
+        cli.main(["ensemble", "--bench", "p1447", f"{name}=readerv3,v8in"])
+    assert _files(results) == before
+    assert ensemble.registered() == {}
+
+
+def test_legacy_builtin_named_ensemble_can_resume(root):
+    members = ["readerv3", "v8in"]
+    ensemble.registry_path().write_text(json.dumps({"readerv2": {"members": members}}))
+
+    summary = ensemble.run(["readerv2=readerv3,v8in"], ["p1447"])
+
+    assert summary["readerv2"]["built"]["maps"] == 2
+    assert ensemble.registered() == {"readerv2": members}
+    assert score.leakage("readerv2", "PHerc1447", "w058") == score.trained_on_any(members, "PHerc1447", "w058")

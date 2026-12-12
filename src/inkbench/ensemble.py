@@ -107,6 +107,13 @@ def combine(maps: Sequence[np.ndarray], min_valid: int = MIN_VALID_PX) -> Option
 
 
 def _check_outputs(name: str, registered_name: bool) -> None:
+    from inksweep.readers import builtin_readers
+
+    # Scoring resolves registered ensembles before built-ins, even if the
+    # reader has no maps yet. Allow existing ensembles to resume.
+    if not registered_name and name.casefold() in {reader.casefold() for reader in builtin_readers()}:
+        raise EnsembleNameError(f"ensemble name {name!r} is reserved for a built-in reader. Pick another name.")
+
     # A name in ensembles.json affects scoring across all benchmarks, even
     # when this invocation is building just one subset.
     preds = paths.preds()
