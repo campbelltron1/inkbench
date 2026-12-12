@@ -27,9 +27,7 @@ def _scores(bench: str) -> dict[str, dict]:
     d = paths.results() / "scores" / bench
     out = {}
     for f in sorted(d.glob("*.json")) if d.is_dir() else []:
-        # Older score files can contain NaN or Infinity, or a number that overflows float.
-        out[f.stem] = json.loads(f.read_text(), parse_constant=lambda _: None,
-                                 parse_float=lambda text: _finite(float(text)))
+        out[f.stem] = json.loads(f.read_text())
     return out
 
 
@@ -65,13 +63,13 @@ def reproduction() -> list[dict]:
         got_per = (sc.get("_external", {}).get(reader, {}) if external
                    else sc.get(reader, {}).get(proto, {}).get("per_segment", {}))
         if isinstance(want, list):
-            pairs = [(t, w, got_per.get(t)) for t, w in zip(tags, want) if w is not None]
+            pairs = [(t, w, _finite(got_per.get(t))) for t, w in zip(tags, want) if w is not None]
             have = [(t, w, g) for t, w, g in pairs if g is not None]
             got_mean = float(np.mean([g for _, _, g in have])) if have and len(have) == len(pairs) else None
             want_mean = float(np.mean([w for _, w, _ in pairs])) if pairs else None
             worst = max((abs(g - w) for _, w, g in have), default=None)
         else:
-            got_mean = next(iter(got_per.values()), None)
+            got_mean = _finite(next(iter(got_per.values()), None))
             want_mean, worst = float(want), None
         v = verdict(got_mean, want_mean, external, kind) if got_mean is not None else "missing"
         rows.append(dict(benchmark=bench, protocol=proto, reader=reader, published=want_mean, ours=got_mean,
@@ -165,6 +163,10 @@ def render(reference: str = "readerv3", n_boot: int = 2000) -> str:
                 "| reader | " + " | ".join(f"{p}{' (primary)' if p == b.primary else ''}" for p in b.protocols)
                 + " | trained on a test segment (? = unknown) |", "|---" * (len(b.protocols) + 2) + "|"]
         for r in readers:
+            # Legacy reader JSON can contain nonfinite means even when blocks are present.
+            for protocol in sc[r].values():
+                if isinstance(protocol, dict) and "mean" in protocol:
+                    protocol["mean"] = _finite(protocol["mean"])
             cells = []
             for p in b.protocols:
                 m = sc[r].get(p, {}).get("mean")

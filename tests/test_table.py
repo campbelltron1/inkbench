@@ -107,7 +107,6 @@ def test_table_uses_missing_cells_for_legacy_nonfinite_scores(tmp_path, monkeypa
         "ext:fixture": {"nan": float("nan"), "pos": float("inf"), "neg": float("-inf"), "finite": 0.0},
     }))
     (scores / "overflow.json").write_text('{"hf_mask": {"mean": 1e400, "per_segment": {"w058": -1e400}}}')
-    assert table._scores("p1447")["overflow"]["hf_mask"] == {"mean": None, "per_segment": {"w058": None}}
     report = table.render(n_boot=5)
     assert "| overflow | - | - | no |" in report
     assert "| candidate | - | 0.750 [-, -] | no |" in report
