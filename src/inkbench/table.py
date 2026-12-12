@@ -101,9 +101,10 @@ def comparisons(reference: str, n_boot: int = 2000, readers: Optional[Sequence[s
                 a = [s for t, s in rb if t in common]
                 bb = [s for t, s in ref_blocks if t in common]
                 res = paired_bootstrap(a, bb, n_boot=n_boot)
+                segments = [common[i] for i in res.pop("segment_indices")]
                 hib = HIGHER_IS_BETTER.get(proto, True)
                 better = (res["ci95"][0] > 0) if hib else (res["ci95"][1] < 0)
-                rows.append(dict(benchmark=name, protocol=proto, reader=r, reference=reference, segments=common,
+                rows.append(dict(benchmark=name, protocol=proto, reader=r, reference=reference, segments=segments,
                                  primary=proto == b.primary, higher_is_better=hib,
                                  significant_better=bool(better), **res))
     return rows
