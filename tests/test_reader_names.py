@@ -39,6 +39,8 @@ def test_prediction_reader_output_alias(monkeypatch, tmp_path, names, resumed):
     import json
     from types import SimpleNamespace
 
+    import numpy as np
+    import tifffile
     from inksweep.tiling import depth_tag
 
     pred_root = tmp_path / "predictions"
@@ -57,7 +59,7 @@ def test_prediction_reader_output_alias(monkeypatch, tmp_path, names, resumed):
         for name in names[:1] if aliases else names:
             output = predict._done(inp, name, "reading")
             output.parent.mkdir(parents=True)
-            output.touch()
+            tifffile.imwrite(output, np.ones((8, 8), np.float32))
             marker = inp.pred_dir / "ink" / name / ".done" / f"reading_{depth_tag(predict.DEPTH)}.json"
             marker.parent.mkdir()
             digest = predict._cfg(inp, "exact").digest(specs[name])
