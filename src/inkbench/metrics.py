@@ -103,11 +103,11 @@ def auc_nieuwlaar(ink: np.ndarray, noink: np.ndarray, score: np.ndarray, max_n: 
     order) subsampled to 20 M pixels with seed 20260803 when larger."""
     sel = ink | noink
     y = ink[sel].ravel()
-    s = np.asarray(score)[sel].ravel().astype(np.float64)
+    s = np.asarray(score)[sel].ravel()
     if y.size > max_n:
         idx = np.random.default_rng(seed).choice(y.size, size=max_n, replace=False)
         y, s = y[idx], s[idx]
-    return auc_rank(s[y], s[~y])
+    return auc_any(s[y], s[~y])
 
 
 # ----------------------------------------------------------------------------------------------- operating points
