@@ -173,18 +173,23 @@ def nieuwlaar_fp_control(ink_teacher_u8: np.ndarray, ink_valid: np.ndarray, ink_
 
     ink, _, _, _ = native78_classes(ink_teacher_u8, ink_valid)
     n_lab, cc = cv2.connectedComponents(ink.astype(np.uint8), connectivity=8)
-    sizes = np.bincount(cc.ravel())
-    keep = [i for i in range(1, n_lab) if sizes[i] >= NATIVE_FP_COMP_MIN_PX]
-    if not keep:
+    sizes = np.bincount(cc.ravel(), minlength=n_lab)
+    keep = sizes >= NATIVE_FP_COMP_MIN_PX
+    keep[0] = False  # background
+    counts = sizes[keep]
+    if not counts.size:
         return dict(theta_star=float("nan"), component_recall=float("nan"), n_components=0,
                     blank_flagged_valid_frac=float("nan"))
-    order = np.argsort(cc.ravel(), kind="stable")
-    starts = np.searchsorted(cc.ravel()[order], np.arange(n_lab + 1))
-    flat = np.asarray(ink_pred, np.float32).ravel()
-    comp = np.array([np.percentile(flat[order[starts[i]:starts[i + 1]]], 100 * (1 - NATIVE_FP_RECALL_FRAC))
-                     for i in keep])
+
+    # Group only qualifying pixels in label order. Boolean indexing gives us a private copy to partition.
+    mask = keep[cc.ravel()]
+    scores = np.asarray(ink_pred, np.float32).ravel()[mask]
+    if counts.size > 1:
+        scores = scores[np.argsort(cc.ravel()[mask], kind="stable")]
+    comp = np.array([np.percentile(group, 100 * (1 - NATIVE_FP_RECALL_FRAC), overwrite_input=True)
+                     for group in np.split(scores, np.cumsum(counts[:-1]))])
     theta = float(np.percentile(comp, 100 * (1 - NATIVE_FP_TEACHER_RECALL)))
-    return dict(theta_star=theta, component_recall=float((comp >= theta).mean()), n_components=len(keep),
+    return dict(theta_star=theta, component_recall=float((comp >= theta).mean()), n_components=counts.size,
                 blank_flagged_valid_frac=float((np.asarray(blank_pred)[blank_valid] >= theta).mean()))
 
 
