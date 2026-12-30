@@ -89,22 +89,27 @@ def draw_weights(sb: SegBlocks, rng: np.random.Generator) -> dict[str, np.ndarra
     return w
 
 
-def _block_index(shape: tuple[int, int], block: int) -> tuple[np.ndarray, int]:
+def _block_layout(shape: tuple[int, int], block: int) -> tuple[int, int, np.ndarray]:
+    """Grid size and a broadcast view of block columns, backed by just one image row."""
     h, w = shape
-    nbx = (w + block - 1) // block
-    by = (np.arange(h) // block)[:, None]
-    bx = (np.arange(w) // block)[None, :]
-    return (by * nbx + bx).astype(np.int64), ((h + block - 1) // block) * nbx
+    ny, nx = (h + block - 1) // block, (w + block - 1) // block
+    return ny, nx, np.broadcast_to(np.arange(w) // block, shape)
 
 
 def hist_blocks(score_u8: np.ndarray, mask: np.ndarray, block: int = BLOCK) -> tuple[np.ndarray, np.ndarray]:
     """(block ids, histograms (n_blocks_present, 256)) of the uint8 scores inside ``mask``."""
     if score_u8.dtype != np.uint8:
         raise TypeError("block histograms need uint8 scores")
-    bidx, nb = _block_index(mask.shape, block)
-    key = bidx[mask] * 256 + score_u8[mask].astype(np.int64)
-    h = np.bincount(key, minlength=nb * 256).reshape(nb, 256).astype(np.float64)
-    return np.arange(nb), h
+    if score_u8.shape != mask.shape:
+        raise ValueError("scores and mask must have the same shape")
+    ny, nx, cols = _block_layout(mask.shape, block)
+    hist = np.empty((ny, nx * 256), np.float64)
+    for i in range(ny):
+        rows = slice(i * block, (i + 1) * block)
+        m = mask[rows]
+        key = cols[rows][m] * 256 + score_u8[rows][m]
+        hist[i] = np.bincount(key, minlength=nx * 256)
+    return np.arange(ny * nx), hist.reshape(-1, 256)
 
 
 def auc_blocks(score_u8: np.ndarray, pos: np.ndarray, neg: np.ndarray, block: int = BLOCK,
@@ -126,14 +131,25 @@ def fa_blocks(ink_score_u8: np.ndarray, ink_pos: np.ndarray, blank_score_u8: np.
 def hp_blocks(hp_pred: np.ndarray, hp_key: np.ndarray, mask: np.ndarray, block: int = BLOCK,
               grid_mask: Optional[np.ndarray] = None, min_px: int = MIN_PX) -> SegBlocks:
     """Per-block sums for the Pearson r of two high-passed maps; ``grid_mask`` (reader-independent) fixes the blocks."""
-    bidx, nb = _block_index(mask.shape, block)
-    b = bidx[mask]
-    a, k = hp_pred[mask].astype(np.float64), hp_key[mask].astype(np.float64)
-    sums = np.stack([np.bincount(b, weights=w, minlength=nb)
-                     for w in (np.ones_like(a), a, k, a * a, k * k, a * k)], 1)
     gm = mask if grid_mask is None else grid_mask
-    keep = np.bincount(bidx[gm], minlength=nb) >= min_px
-    return SegBlocks("hp", {"sums": sums[keep]}, {"sums": np.arange(nb)[keep]})
+    if not (hp_pred.shape == hp_key.shape == mask.shape == gm.shape):
+        raise ValueError("high-pass maps and masks must have the same shape")
+    ny, nx, cols = _block_layout(mask.shape, block)
+    # Even weighted bincount returns integer counts when the entire mask is empty.
+    sums = np.empty((ny, nx, 6), np.float64 if mask.any() else np.intp)
+    keep = np.empty((ny, nx), bool)
+    # Each block is reduced in one pass, preserving the pixel order within it.
+    for i in range(ny):
+        rows = slice(i * block, (i + 1) * block)
+        m = mask[rows]
+        b = cols[rows][m]
+        a, k = hp_pred[rows][m].astype(np.float64), hp_key[rows][m].astype(np.float64)
+        sums[i, :, 0] = np.bincount(b, minlength=nx)
+        for j, weights in enumerate((a, k, a * a, k * k, a * k), 1):
+            sums[i, :, j] = np.bincount(b, weights=weights, minlength=nx)
+        counts = sums[i, :, 0] if gm is mask else np.bincount(cols[rows][gm[rows]], minlength=nx)
+        keep[i] = counts >= min_px
+    return SegBlocks("hp", {"sums": sums[keep]}, {"sums": np.flatnonzero(keep)})
 
 
 def benchmark_stat(segs: Sequence[SegBlocks]) -> float:
