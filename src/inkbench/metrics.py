@@ -27,7 +27,15 @@ def hist256(values: np.ndarray) -> np.ndarray:
     v = np.asarray(values)
     if v.dtype != np.uint8:
         raise TypeError(f"hist256 needs uint8, got {v.dtype}")
-    return np.bincount(v.ravel(), minlength=256).astype(np.float64)
+    # bincount converts its input to native integers (8 bytes each on 64-bit hosts).
+    # Visit large views in memory order so ravel need not copy the entire array either.
+    block = 1 << 20
+    if v.size <= block:
+        return np.bincount(v.ravel(), minlength=256).astype(np.float64)
+    counts = np.zeros(256, np.int64)
+    for chunk in np.nditer(v, flags=["external_loop", "buffered"], buffersize=block):
+        counts += np.bincount(chunk, minlength=256)
+    return counts.astype(np.float64)
 
 
 def auc_hist(hp: np.ndarray, hn: np.ndarray) -> float:
@@ -148,7 +156,8 @@ NATIVE_FP_COMP_MIN_PX, NATIVE_FP_RECALL_FRAC, NATIVE_FP_TEACHER_RECALL = 1597, 0
 def native78_thresholds(teacher_u8: np.ndarray, valid: np.ndarray) -> tuple[int, int]:
     """lo = smallest uint8 value holding >= 25 % of the domain; hi = max(128, P85). Domain = valid & teacher > 0."""
     vals = teacher_u8[valid & (teacher_u8 > 0)]
-    cdf = np.cumsum(np.bincount(vals, minlength=256).astype(np.float64)) / max(vals.size, 1)
+    hist = hist256(vals) if vals.dtype == np.uint8 else np.bincount(vals, minlength=256).astype(np.float64)
+    cdf = np.cumsum(hist) / max(vals.size, 1)
     lo = int(np.searchsorted(cdf, NATIVE_LO_FRAC))
     hi = max(NATIVE_HI_MIN, int(np.searchsorted(cdf, NATIVE_HI_PCT / 100.0)))
     return lo, hi
