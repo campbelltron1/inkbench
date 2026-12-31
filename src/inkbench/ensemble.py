@@ -79,11 +79,17 @@ def parse(text: str) -> tuple[str, list[str]]:
 
 def stretch_z(m: np.ndarray, valid: np.ndarray) -> np.ndarray:
     """One member: p1/p99.5 stretch over the valid pixels, clipped to [0, 1], then z-scored over the valid pixels."""
-    v = m[valid].astype(np.float64)
-    lo, hi = np.percentile(v, [1.0, 99.5])
-    s = np.clip((m.astype(np.float64) - lo) / max(hi - lo, 1e-9), 0.0, 1.0)
+    s = m.astype(np.float64)
+    # Boolean indexing gives percentile a private copy. Keep 8-bit samples compact during partitioning.
+    source = m if m.dtype == np.uint8 else s
+    lo, hi = np.percentile(source[valid], [1.0, 99.5], overwrite_input=True)
+    s -= lo
+    s /= max(hi - lo, 1e-9)
+    np.clip(s, 0.0, 1.0, out=s)
     sv = s[valid]
-    return (s - sv.mean()) / max(sv.std(), 1e-9)
+    s -= sv.mean()
+    s /= max(sv.std(), 1e-9)
+    return s
 
 
 def combine(maps: Sequence[np.ndarray], min_valid: int = MIN_VALID_PX) -> Optional[np.ndarray]:
@@ -94,7 +100,11 @@ def combine(maps: Sequence[np.ndarray], min_valid: int = MIN_VALID_PX) -> Option
         valid |= m > 0
     if valid.sum() < min_valid:
         return None
-    z = np.mean([stretch_z(m, valid) for m in maps], axis=0)
+    # Accumulate in member order without stacking a float64 map per reader.
+    z = np.zeros(valid.shape, np.float64)
+    for m in maps:
+        z += stretch_z(m, valid)
+    z /= len(maps)
     zv = z[valid]
     out = np.zeros(z.shape, np.float32)
     out[valid] = ((zv - zv.min()) / max(zv.max() - zv.min(), 1e-9)).astype(np.float32)
