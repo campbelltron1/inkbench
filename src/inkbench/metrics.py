@@ -226,7 +226,16 @@ def highpass(img: np.ndarray, mask: np.ndarray, sigma: float = HP_SIGMA_PX) -> n
 def _r(a: np.ndarray, b: np.ndarray) -> float:
     if a.size < 1000:
         return float("nan")
-    return float(np.corrcoef(a, b)[0, 1])
+    # Match corrcoef's reduction order without casting both vectors to float64
+    # separately and then copying them again into the two-row covariance input.
+    pair = np.stack((a, b), dtype=np.float64)
+    pair -= pair.mean(axis=1, keepdims=True)
+    cov = np.dot(pair, pair.T)
+    cov *= 1.0 / (a.size - 1)
+    sa, sb = np.sqrt(cov.diagonal())
+    if sa == 0 or sb == 0:
+        return float("nan")
+    return float(np.clip(cov[0, 1] / sa / sb, -1, 1))
 
 
 def hp_score(key: np.ndarray, pred: np.ndarray, valid: np.ndarray, sigma: float = HP_SIGMA_PX) -> dict:
