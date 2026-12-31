@@ -165,6 +165,18 @@ def _nieuwlaar_scores(q: np.ndarray, spec) -> tuple[np.ndarray, np.ndarray]:
     return q.astype(np.float32) / 255.0, q
 
 
+def _native78_teacher_u8(t: np.ndarray) -> np.ndarray:
+    """Round and saturate the 78 keV teacher without full-canvas float temporaries."""
+    out = np.empty(t.shape, np.uint8)
+    if not t.size:
+        return out
+    rows = max(1, (1 << 20) // t.shape[1])
+    for start in range(0, len(t), rows):
+        block = t[start:start + rows]
+        out[start:start + rows] = np.rint(np.nan_to_num(block)).clip(0, 255)
+    return out
+
+
 def score_native78(bench: Benchmark, spec) -> tuple[dict, dict]:
     from .refs import SegmentRefs
 
@@ -187,7 +199,8 @@ def score_native78(bench: Benchmark, spec) -> tuple[dict, dict]:
                 continue
             if t is None:
                 continue
-            t8 = np.rint(np.nan_to_num(t)).clip(0, 255).astype(np.uint8)
+            t8 = _native78_teacher_u8(t)
+            del t  # Release the float canvas before building class masks and ranking pixels.
             ink, noink, lo, hi = M.native78_classes(t8, v)
             res[proto]["per_segment"][seg.tag] = M.auc_nieuwlaar(ink, noink, p)
             res[proto]["misreg_max"][seg.tag] = M.misregistration_auc(p, ink, noink, v)["max"]
