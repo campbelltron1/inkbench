@@ -120,24 +120,30 @@ def build(name: str, members: Sequence[str], bench_names: Optional[Sequence[str]
     from .score import _map, reader_spec
 
     specs = [reader_spec(m) for m in members]
+
+    # Release the member maps and output before loading another orientation.
+    def write_map(inp, orientation: str) -> bool:
+        maps = [_map(inp, sp, orientation) for sp in specs]
+        if any(m is None for m in maps):
+            return False
+        out = combine(maps)
+        if out is None:
+            return False
+        side = "reading" if orientation == inp.reading else "blind"
+        dst = inp.pred_dir / "ink" / name / "raw" / side / f"{depth_tag(DEPTH)}.tif"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dst.with_name(f".{dst.stem}.{os.getpid()}.tmp.tif")
+        tifffile.imwrite(tmp, out)
+        os.replace(tmp, dst)
+        return True
+
     made = skipped = 0
     for inp in inputs_for(list(bench_names or BENCHMARKS), both_orientations=True):
         for orientation in inp.orientations:
-            maps = [_map(inp, sp, orientation) for sp in specs]
-            if any(m is None for m in maps):
+            if write_map(inp, orientation):
+                made += 1
+            else:
                 skipped += 1
-                continue
-            out = combine(maps)
-            if out is None:
-                skipped += 1
-                continue
-            side = "reading" if orientation == inp.reading else "blind"
-            dst = inp.pred_dir / "ink" / name / "raw" / side / f"{depth_tag(DEPTH)}.tif"
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            tmp = dst.with_name(f".{dst.stem}.{os.getpid()}.tmp.tif")
-            tifffile.imwrite(tmp, out)
-            os.replace(tmp, dst)
-            made += 1
     return {"maps": made, "skipped": skipped}
 
 
