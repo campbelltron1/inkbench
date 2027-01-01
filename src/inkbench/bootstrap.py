@@ -96,12 +96,41 @@ def _block_layout(shape: tuple[int, int], block: int) -> tuple[int, int, np.ndar
     return ny, nx, np.broadcast_to(np.arange(w) // block, shape)
 
 
+def _tile_histograms(score: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Build default-size block histograms without constructing per-pixel block indices."""
+    h, w = mask.shape
+    ys, xs = range(0, h, BLOCK), range(0, w, BLOCK)
+    hist = np.zeros((len(ys), len(xs), 256), np.float64)
+    for i, y in enumerate(ys):
+        rows = slice(y, y + BLOCK)
+        if not mask[rows].any():
+            continue
+        for j, x in enumerate(xs):
+            area = rows, slice(x, x + BLOCK)
+            m = mask[area]
+            n = np.count_nonzero(m)
+            if not n:
+                continue
+            tile = score[area]
+            if n == tile.size:
+                hist[i, j] = np.bincount(tile.ravel(), minlength=256)
+            elif n * 8 < tile.size:
+                # Below 1/8 coverage a small gather is cheaper than converting the whole mask to weights.
+                hist[i, j] = np.bincount(tile[m], minlength=256)
+            else:
+                hist[i, j] = np.bincount(tile.ravel(), weights=m.ravel(), minlength=256)
+    return np.arange(len(ys) * len(xs)), hist.reshape(-1, 256)
+
+
 def hist_blocks(score_u8: np.ndarray, mask: np.ndarray, block: int = BLOCK) -> tuple[np.ndarray, np.ndarray]:
     """(block ids, histograms (n_blocks_present, 256)) of the uint8 scores inside ``mask``."""
     if score_u8.dtype != np.uint8:
         raise TypeError("block histograms need uint8 scores")
     if score_u8.shape != mask.shape:
         raise ValueError("scores and mask must have the same shape")
+    if (type(block) is int and block == BLOCK and type(score_u8) is np.ndarray
+            and type(mask) is np.ndarray and mask.dtype == bool):
+        return _tile_histograms(score_u8, mask)
     ny, nx, cols = _block_layout(mask.shape, block)
     hist = np.empty((ny, nx * 256), np.float64)
     for i in range(ny):

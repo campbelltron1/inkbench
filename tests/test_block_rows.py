@@ -61,3 +61,34 @@ def test_empty_selection_can_keep_grid_blocks():
     hp = B.hp_blocks(score, score, mask, block=4, grid_mask=~mask, min_px=4)
     np.testing.assert_array_equal(hp.block_ids["sums"], [0, 1])
     np.testing.assert_array_equal(hp.arrays["sums"], np.zeros((2, 6), np.intp), strict=True)
+
+
+def test_default_histograms_bound_work_to_one_tile(monkeypatch):
+    score = np.arange(513 * 769, dtype=np.uint8).reshape(513, 769)[:, ::-1]
+    mask = np.ones_like(score, dtype=bool)
+    mask[:256, 256:512] = False
+    mask[:256, 512:768] = score[:256, 512:768] > 100
+    mask[256:512] = False
+    mask[512] = score[512] == 255
+    bincount = np.bincount
+
+    def bounded(values, *args, **kwargs):
+        assert values.size <= B.BLOCK**2
+        return bincount(values, *args, **kwargs)
+
+    monkeypatch.setattr(np, "bincount", bounded)
+    ids, hist = B.hist_blocks(score, mask)
+    np.testing.assert_array_equal(ids, np.arange(12))
+    assert hist.dtype == np.float64
+    for i, (y, x) in enumerate(np.ndindex(3, 4)):
+        area = np.s_[256 * y:256 * (y + 1), 256 * x:256 * (x + 1)]
+        np.testing.assert_array_equal(hist[i], bincount(score[area][mask[area]], minlength=256))
+
+
+def test_single_column_broadcast_histograms():
+    score = np.arange(100, dtype=np.uint8)[:, None]
+    mask = score % 3 == 0
+    for a, m in [(score, np.broadcast_to(True, mask.shape)), (np.broadcast_to(np.uint8(255), score.shape), mask)]:
+        ids, hist = B.hist_blocks(a, m)
+        np.testing.assert_array_equal(ids, [0])
+        np.testing.assert_array_equal(hist[0], np.bincount(a[m], minlength=256))
