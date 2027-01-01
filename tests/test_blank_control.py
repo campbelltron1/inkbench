@@ -1,0 +1,44 @@
+"""The blank control needs calibrated probabilities, including for percentile interpolation."""
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from inkbench import inputs, metrics as M, refs, score
+
+
+@pytest.mark.parametrize("calibration", ["label_smoothing_0.5", "probability"])
+def test_blank_calibrates_only_a_byte_table(monkeypatch, calibration):
+    teacher = np.full((60, 160), 20, np.float32)
+    q47 = np.zeros(teacher.shape, np.uint8)
+    for x, level in ((5, 63), (60, 131), (115, 192)):
+        teacher[5:45, x:x + 40] = 254.5
+        q47[5:45, x:x + 40] = level
+        q47[5:9, x:x + 40] = level + 2
+    q53 = np.arange(256, dtype=np.uint8).reshape(8, 32)[:, ::-1]
+    valid47 = np.ones_like(teacher, bool)
+    valid53 = q53 % 7 != 0
+    calibrate = M.nieuwlaar_pred if calibration == "label_smoothing_0.5" else lambda q: q.astype(np.float32) / 255.0
+    expected = M.nieuwlaar_fp_control(np.rint(teacher).astype(np.uint8), valid47, calibrate(q47),
+                                     valid53, calibrate(q53))
+    assert expected["n_components"] == 3
+    assert 0 < expected["blank_flagged_valid_frac"] < 1
+
+    maps = {score.W047: q47, score.W053: q53}
+    segments = {score.W047: SimpleNamespace(valid_max=valid47, teacher=lambda kind, route: teacher),
+                score.W053: SimpleNamespace(valid_max=valid53)}
+    monkeypatch.setattr(inputs, "blank_crops", lambda: {})
+    monkeypatch.setattr(refs, "SegmentRefs", segments.__getitem__)
+    monkeypatch.setattr(score, "local_segment", lambda seg: seg)
+    monkeypatch.setattr(score, "_input", lambda bench, seg: seg)
+    monkeypatch.setattr(score, "_map", lambda seg, spec: maps[seg])
+    original = score._nieuwlaar_scores
+
+    def check_size(q, spec):
+        assert q.size <= 256
+        return original(q, spec)
+
+    monkeypatch.setattr(score, "_nieuwlaar_scores", check_size)
+    bench = SimpleNamespace(protocols=("fa80_nieuwlaar",))
+    result, _ = score.score_blank(bench, SimpleNamespace(calibration=calibration))
+    assert result["fa80_nieuwlaar"]["detail"] == expected

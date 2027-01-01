@@ -166,9 +166,11 @@ def nieuwlaar_pred(u8: np.ndarray) -> np.ndarray:
 
 
 def nieuwlaar_fp_control(ink_teacher_u8: np.ndarray, ink_valid: np.ndarray, ink_pred: np.ndarray,
-                         blank_valid: np.ndarray, blank_pred: np.ndarray) -> dict:
+                         blank_valid: np.ndarray, blank_pred: np.ndarray, *,
+                         score_lut: Optional[np.ndarray] = None) -> dict:
     """theta* recalls 80 % of the teacher's ink components (>= 1597 px; recalled when >= 10 % of px >= theta) on the
-    ink segment; returns the share of the blank segment's valid area >= theta*."""
+    ink segment; returns the share of the blank segment's valid area >= theta*.
+    With score_lut, both predictions are uint8 indices into the same table of calibrated probabilities."""
     import cv2
 
     ink, _, _, _ = native78_classes(ink_teacher_u8, ink_valid)
@@ -183,14 +185,20 @@ def nieuwlaar_fp_control(ink_teacher_u8: np.ndarray, ink_valid: np.ndarray, ink_
 
     # Group only qualifying pixels in label order. Boolean indexing gives us a private copy to partition.
     mask = keep[cc.ravel()]
-    scores = np.asarray(ink_pred, np.float32).ravel()[mask]
+    if score_lut is None:
+        scores = np.asarray(ink_pred, np.float32).ravel()[mask]
+    else:
+        # Calibrate before interpolation, but only for pixels that contribute to the threshold.
+        scores = np.asarray(score_lut, np.float32)[ink_pred.ravel()[mask]]
     if counts.size > 1:
         scores = scores[np.argsort(cc.ravel()[mask], kind="stable")]
     comp = np.array([np.percentile(group, 100 * (1 - NATIVE_FP_RECALL_FRAC), overwrite_input=True)
                      for group in np.split(scores, np.cumsum(counts[:-1]))])
     theta = float(np.percentile(comp, 100 * (1 - NATIVE_FP_TEACHER_RECALL)))
+    blank = np.asarray(blank_pred)[blank_valid]
+    flagged = blank >= theta if score_lut is None else (score_lut >= theta)[blank]
     return dict(theta_star=theta, component_recall=float((comp >= theta).mean()), n_components=counts.size,
-                blank_flagged_valid_frac=float((np.asarray(blank_pred)[blank_valid] >= theta).mean()))
+                blank_flagged_valid_frac=float(flagged.mean()))
 
 
 def misregistration_auc(score: np.ndarray, ink: np.ndarray, noink: np.ndarray, valid: np.ndarray,

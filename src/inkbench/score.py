@@ -249,8 +249,8 @@ def score_blank(bench: Benchmark, spec) -> tuple[dict, dict]:
             q47, q53 = _map(i47, spec), _map(i53, spec)
             if q47 is not None and q53 is not None:
                 t = np.rint(np.nan_to_num(r47.teacher("78kev", "compat"))).astype(np.uint8)
-                fp = M.nieuwlaar_fp_control(t, r47.valid_max, _nieuwlaar_scores(q47, spec)[0], r53.valid_max,
-                                            _nieuwlaar_scores(q53, spec)[0])
+                lut = _nieuwlaar_scores(np.arange(256, dtype=np.uint8), spec)[0]
+                fp = M.nieuwlaar_fp_control(t, r47.valid_max, q47, r53.valid_max, q53, score_lut=lut)
                 res["fa80_nieuwlaar"]["per_segment"]["w053"] = fp["blank_flagged_valid_frac"]
                 res["fa80_nieuwlaar"]["detail"] = fp
         except (LookupError, ValueError, FileNotFoundError) as e:
