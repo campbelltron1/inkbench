@@ -84,9 +84,13 @@ def test_blank_teacher_rounds_in_blocks_without_clipping(monkeypatch):
 
 
 @pytest.mark.parametrize("calibration", ["label_smoothing_0.5", "probability"])
-def test_fp_control_groups_dense_bytes_without_sorting_pixels(monkeypatch, calibration):
+@pytest.mark.parametrize("speckles", [False, True])
+def test_fp_control_groups_dense_bytes_without_sorting_pixels(monkeypatch, calibration, speckles):
     teacher = np.zeros((1044, 1024), np.uint8)
     teacher[:, :500] = teacher[:, 501:931] = 255
+    if speckles:
+        # Isolated pixels make a 256-bin table per label too large for one block.
+        teacher[:980:2, 934::2] = 255
     # Both small components straddle the block boundary. Only the first qualifies.
     teacher[-40:, 940:980] = teacher[-40:, 982:1022] = 255
     teacher[-40, 940:943] = teacher[-40, 982:986] = 0

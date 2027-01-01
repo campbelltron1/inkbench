@@ -165,16 +165,30 @@ def nieuwlaar_pred(u8: np.ndarray) -> np.ndarray:
     return np.clip((np.asarray(u8, np.float32) - 64.0) / 128.0, 0.0, 1.0)
 
 
-def _component_byte_histograms(labels: np.ndarray, pred: np.ndarray, n_lab: int, block: int) -> np.ndarray:
-    """Count (component, prediction byte) pairs without a pixel-sized sort index."""
-    hist = np.zeros(n_lab * 256, dtype=np.intp)
+def _component_byte_histograms(labels: np.ndarray, pred: np.ndarray, keep: np.ndarray, counts: np.ndarray,
+                               block: int) -> Optional[np.ndarray]:
+    """Count prediction bytes per kept component, or fall back to sorting if the tables are too large."""
+    # Bound the two count tables and any lookup by one block and the sort index they replace.
+    limit = min(block, counts.sum())
+    rows = keep.size
+    offsets = None
+    if 2 * rows * 256 > limit:
+        # Many tiny components: share row zero between background and all rejected labels.
+        rows = counts.size + 1
+        if keep.size + 2 * rows * 256 > limit:
+            return None
+        offsets = np.zeros(keep.size, dtype=np.intp)
+        offsets[keep] = np.arange(256, rows * 256, 256, dtype=np.intp)
+
+    hist = np.zeros(rows * 256, dtype=np.intp)
     for start in range(0, labels.size, block):
-        chunk = slice(start, start + block)
-        keys = np.multiply(labels[chunk], 256, dtype=np.intp)
-        keys += pred[chunk]
+        lab = labels[start:start + block]
+        keys = np.multiply(lab, 256, dtype=np.intp) if offsets is None else offsets[lab]
+        keys += pred[start:start + block]
         hist += np.bincount(keys, minlength=hist.size)
         del keys
-    return hist.reshape(n_lab, 256)
+    hist = hist.reshape(rows, 256)
+    return hist[keep] if offsets is None else hist[1:]
 
 
 def nieuwlaar_fp_control(ink_teacher_u8: np.ndarray, ink_valid: np.ndarray, ink_pred: np.ndarray,
@@ -203,14 +217,15 @@ def nieuwlaar_fp_control(ink_teacher_u8: np.ndarray, ink_valid: np.ndarray, ink_
                     blank_flagged_valid_frac=float("nan"))
 
     pred = np.asarray(ink_pred, dtype=np.float32 if score_lut is None else None).ravel()
-    # Limit the two histograms to one block and the space of the sort index they replace.
+    hist = None
     if (score_lut is not None and np.shape(score_lut) == (256,) and pred.dtype == np.uint8
-            and pred.size == labels.size and counts.size > 1 and 2 * n_lab * 256 <= min(block, counts.sum())):
-        hist = _component_byte_histograms(labels, pred, n_lab, block)
+            and pred.size == labels.size and counts.size > 1):
+        hist = _component_byte_histograms(labels, pred, keep, counts, block)
+    if hist is not None:
         del pred, labels
         lut = np.asarray(score_lut, np.float32)
         # Expand one component at a time so NumPy still interpolates calibrated scores.
-        groups = (np.repeat(lut, hist[i]) for i in np.flatnonzero(keep))
+        groups = (np.repeat(lut, row) for row in hist)
     else:
         # Group only qualifying pixels in label order. Boolean indexing gives us a private copy to partition.
         mask = keep[labels]
