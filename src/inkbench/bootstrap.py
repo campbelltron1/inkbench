@@ -157,12 +157,46 @@ def fa_blocks(ink_score_u8: np.ndarray, ink_pos: np.ndarray, blank_score_u8: np.
     return SegBlocks("fa", {"pos": hp[kp], "blank": hb[kb]}, {"pos": ids_p[kp], "blank": ids_b[kb]})
 
 
+def _tile_hp(pred: np.ndarray, key: np.ndarray, mask: np.ndarray, grid: np.ndarray, min_px: int) -> SegBlocks:
+    """Reduce one default block at a time, in the same pixel order as the block-row path."""
+    h, w = mask.shape
+    ys, xs = range(0, h, BLOCK), range(0, w, BLOCK)
+    sums = np.zeros((len(ys), len(xs), 6), np.float64 if mask.any() else np.intp)
+    counts = sums[:, :, 0] if grid is mask else np.empty(sums.shape[:2], np.intp)
+    # One bin per tile keeps the sequential addition of weighted bincount, even for cancelling values.
+    bins = np.zeros(min(h, BLOCK) * min(w, BLOCK), np.intp)
+    for i, y in enumerate(ys):
+        for j, x in enumerate(xs):
+            area = slice(y, y + BLOCK), slice(x, x + BLOCK)
+            m = mask[area]
+            n = np.count_nonzero(m)
+            if grid is not mask:
+                counts[i, j] = np.count_nonzero(grid[area])
+            if not n:
+                continue
+            if n == m.size:
+                a = np.asarray(pred[area], dtype=np.float64, order="C").ravel()
+                k = np.asarray(key[area], dtype=np.float64, order="C").ravel()
+            else:
+                a, k = pred[area][m].astype(np.float64), key[area][m].astype(np.float64)
+            sums[i, j, 0] = n
+            for col, weights in enumerate((a, k, a * a, k * k, a * k), 1):
+                sums[i, j, col] = np.bincount(bins[:n], weights=weights)[0]
+    keep = counts >= min_px
+    return SegBlocks("hp", {"sums": sums[keep]}, {"sums": np.flatnonzero(keep)})
+
+
 def hp_blocks(hp_pred: np.ndarray, hp_key: np.ndarray, mask: np.ndarray, block: int = BLOCK,
               grid_mask: Optional[np.ndarray] = None, min_px: int = MIN_PX) -> SegBlocks:
     """Per-block sums for the Pearson r of two high-passed maps; ``grid_mask`` (reader-independent) fixes the blocks."""
     gm = mask if grid_mask is None else grid_mask
     if not (hp_pred.shape == hp_key.shape == mask.shape == gm.shape):
         raise ValueError("high-pass maps and masks must have the same shape")
+    if (type(block) is int and block == BLOCK and type(min_px) is int
+            and all(type(a) is np.ndarray for a in (hp_pred, hp_key, mask, gm))
+            and mask.dtype == gm.dtype == bool and hp_pred.dtype == hp_key.dtype
+            and hp_pred.dtype in (np.float32, np.float64)):
+        return _tile_hp(hp_pred, hp_key, mask, gm, min_px)
     ny, nx, cols = _block_layout(mask.shape, block)
     # Even weighted bincount returns integer counts when the entire mask is empty.
     sums = np.empty((ny, nx, 6), np.float64 if mask.any() else np.intp)

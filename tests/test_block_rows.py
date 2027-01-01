@@ -55,10 +55,11 @@ def test_extra_rows_are_not_silently_ignored():
         B.hp_blocks(score, score, mask, block=4)
 
 
-def test_empty_selection_can_keep_grid_blocks():
-    mask = np.zeros((5, 4), dtype=bool)
+@pytest.mark.parametrize("block", [4, B.BLOCK])
+def test_empty_selection_can_keep_grid_blocks(block):
+    mask = np.zeros((block + 1, 4), dtype=bool)
     score = np.ones_like(mask, dtype=np.float32)
-    hp = B.hp_blocks(score, score, mask, block=4, grid_mask=~mask, min_px=4)
+    hp = B.hp_blocks(score, score, mask, block=block, grid_mask=~mask, min_px=4)
     np.testing.assert_array_equal(hp.block_ids["sums"], [0, 1])
     np.testing.assert_array_equal(hp.arrays["sums"], np.zeros((2, 6), np.intp), strict=True)
 
@@ -92,3 +93,30 @@ def test_single_column_broadcast_histograms():
         ids, hist = B.hist_blocks(a, m)
         np.testing.assert_array_equal(ids, [0])
         np.testing.assert_array_equal(hist[0], np.bincount(a[m], minlength=256))
+
+
+def test_default_hp_reductions_fit_one_tile(monkeypatch):
+    pred = np.zeros((257, 771), np.float64)[:, ::-1]
+    pred[0, :4] = [2**54, 1, -2**54, 1]  # Sequential accumulation leaves one.
+    pred[:, 768:] = 2
+    key = np.ones_like(pred)
+    mask = np.ones_like(pred, dtype=bool)
+    mask[:, 256:512] = False
+    mask[0, 768:] = False
+    grid = np.ones_like(mask)
+    grid[:, 512:768] = False
+    bincount = np.bincount
+
+    def bounded(values, *args, **kwargs):
+        assert values.size <= B.BLOCK**2
+        return bincount(values, *args, **kwargs)
+
+    monkeypatch.setattr(np, "bincount", bounded)
+    hp = B.hp_blocks(pred, key, mask, grid_mask=grid)
+    np.testing.assert_array_equal(hp.block_ids["sums"], [0, 1, 3])
+    n, edge = 256**2, 255 * 3
+    np.testing.assert_array_equal(hp.arrays["sums"], [
+        [n, 1, n, 2.0**109, n, 1],
+        [0, 0, 0, 0, 0, 0],
+        [edge, 2 * edge, edge, 4 * edge, edge, 2 * edge],
+    ])
