@@ -43,6 +43,39 @@ def test_hist256_large_single_bin(monkeypatch):
     assert max(sizes) <= 2**20
 
 
+def test_native78_thresholds_bound_the_foreground_selection(monkeypatch):
+    import cv2
+
+    # A read-only, zero-stride view with an odd count beyond float32 precision.
+    teacher = np.broadcast_to(np.uint8(173), (4097, 4097))
+    valid = np.broadcast_to(True, teacher.shape)
+    sizes = []
+    calc_hist = cv2.calcHist
+
+    def track(images, *args):
+        sizes.append(images[0].size)
+        return calc_hist(images, *args)
+
+    monkeypatch.setattr(cv2, "calcHist", track)
+    assert M.native78_thresholds(teacher, valid) == (173, 173)
+    assert sum(sizes) == teacher.size
+    assert max(sizes) <= 2**20
+    assert M._native78_histogram(teacher, valid)[173] == teacher.size
+
+
+def test_native78_thresholds_at_both_percentile_boundaries():
+    # Exactly 5/20 at or below 4 and 17/20 at or below 162. Ignore valid zeros and invalid 255s.
+    row = np.array([0] + [4] * 5 + [162] * 12 + [222] * 3 + [255], np.uint8)
+    teacher = np.broadcast_to(row, (48001, row.size))
+    valid = np.full(teacher.shape, 254, np.uint8).view(bool)
+    valid[:, -1] = False
+    assert M.native78_thresholds(teacher.T, valid.T) == (4, 162)
+    valid[1:] = False
+    assert M.native78_thresholds(teacher[::-1], valid[::-1]) == (4, 162)
+    valid[:, 1:] = False
+    assert M.native78_thresholds(teacher, valid) == (256, 256)
+
+
 def test_native78_thresholds_retains_wider_integer_bins():
     teacher = np.array([0, 1, 2, 3, 300], np.uint16)
     assert M.native78_thresholds(teacher, np.ones_like(teacher, bool)) == (1, 300)
