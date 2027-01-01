@@ -81,3 +81,32 @@ def test_blank_teacher_rounds_in_blocks_without_clipping(monkeypatch):
 
     monkeypatch.setattr(np, "nan_to_num", check_size)
     np.testing.assert_array_equal(score._blank_teacher_u8(teacher), expected, strict=True)
+
+
+@pytest.mark.parametrize("calibration", ["label_smoothing_0.5", "probability"])
+def test_fp_control_groups_dense_bytes_without_sorting_pixels(monkeypatch, calibration):
+    teacher = np.zeros((1044, 1024), np.uint8)
+    teacher[:, :500] = teacher[:, 501:931] = 255
+    # Both small components straddle the block boundary. Only the first qualifies.
+    teacher[-40:, 940:980] = teacher[-40:, 982:1022] = 255
+    teacher[-40, 940:943] = teacher[-40, 982:986] = 0
+    valid = np.ones_like(teacher, bool)
+    pred = np.full_like(teacher, 192)[:, ::-1]
+    pred[:, :500] = 63
+    pred[:, :50] = 65  # P90 interpolates across the lower clipping point.
+    pred[:, 940:980] = 131
+    pred[:, 982:1022] = 0
+    blank = np.arange(256, dtype=np.uint8).reshape(8, 32)
+    bv = np.ones_like(blank, bool)
+    lut = np.arange(256, dtype=np.uint8)
+    lut = M.nieuwlaar_pred(lut) if calibration == "label_smoothing_0.5" else lut.astype(np.float32) / 255
+    expected = M.nieuwlaar_fp_control(teacher, valid, lut[pred], bv, lut[blank])
+    assert expected["n_components"] == 3
+    argsort = np.argsort
+
+    def small_sort(values, **kwargs):
+        assert values.size <= 256
+        return argsort(values, **kwargs)
+
+    monkeypatch.setattr(np, "argsort", small_sort)
+    assert M.nieuwlaar_fp_control(teacher, valid, pred, bv, blank, score_lut=lut) == expected

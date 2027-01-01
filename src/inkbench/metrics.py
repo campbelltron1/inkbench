@@ -165,6 +165,18 @@ def nieuwlaar_pred(u8: np.ndarray) -> np.ndarray:
     return np.clip((np.asarray(u8, np.float32) - 64.0) / 128.0, 0.0, 1.0)
 
 
+def _component_byte_histograms(labels: np.ndarray, pred: np.ndarray, n_lab: int, block: int) -> np.ndarray:
+    """Count (component, prediction byte) pairs without a pixel-sized sort index."""
+    hist = np.zeros(n_lab * 256, dtype=np.intp)
+    for start in range(0, labels.size, block):
+        chunk = slice(start, start + block)
+        keys = np.multiply(labels[chunk], 256, dtype=np.intp)
+        keys += pred[chunk]
+        hist += np.bincount(keys, minlength=hist.size)
+        del keys
+    return hist.reshape(n_lab, 256)
+
+
 def nieuwlaar_fp_control(ink_teacher_u8: np.ndarray, ink_valid: np.ndarray, ink_pred: np.ndarray,
                          blank_valid: np.ndarray, blank_pred: np.ndarray, *,
                          score_lut: Optional[np.ndarray] = None) -> dict:
@@ -190,18 +202,30 @@ def nieuwlaar_fp_control(ink_teacher_u8: np.ndarray, ink_valid: np.ndarray, ink_
         return dict(theta_star=float("nan"), component_recall=float("nan"), n_components=0,
                     blank_flagged_valid_frac=float("nan"))
 
-    # Group only qualifying pixels in label order. Boolean indexing gives us a private copy to partition.
-    mask = keep[labels]
-    scores = np.asarray(ink_pred, dtype=np.float32 if score_lut is None else None).ravel()[mask]
-    if counts.size > 1:
-        labels = labels[mask]  # release the full label map before sorting
-        scores = scores[np.argsort(labels, kind="stable")]
-    del labels, mask
-    if score_lut is not None:
-        # Keep byte scores through the sort, then calibrate before percentile interpolation.
-        scores = np.asarray(score_lut, np.float32)[scores]
+    pred = np.asarray(ink_pred, dtype=np.float32 if score_lut is None else None).ravel()
+    # Limit the two histograms to one block and the space of the sort index they replace.
+    if (score_lut is not None and np.shape(score_lut) == (256,) and pred.dtype == np.uint8
+            and pred.size == labels.size and counts.size > 1 and 2 * n_lab * 256 <= min(block, counts.sum())):
+        hist = _component_byte_histograms(labels, pred, n_lab, block)
+        del pred, labels
+        lut = np.asarray(score_lut, np.float32)
+        # Expand one component at a time so NumPy still interpolates calibrated scores.
+        groups = (np.repeat(lut, hist[i]) for i in np.flatnonzero(keep))
+    else:
+        # Group only qualifying pixels in label order. Boolean indexing gives us a private copy to partition.
+        mask = keep[labels]
+        scores = pred[mask]
+        del pred
+        if counts.size > 1:
+            labels = labels[mask]  # release the full label map before sorting
+            scores = scores[np.argsort(labels, kind="stable")]
+        del labels, mask
+        if score_lut is not None:
+            # Keep byte scores through the sort, then calibrate before percentile interpolation.
+            scores = np.asarray(score_lut, np.float32)[scores]
+        groups = np.split(scores, np.cumsum(counts[:-1]))
     comp = np.array([np.percentile(group, 100 * (1 - NATIVE_FP_RECALL_FRAC), overwrite_input=True)
-                     for group in np.split(scores, np.cumsum(counts[:-1]))])
+                     for group in groups])
     theta = float(np.percentile(comp, 100 * (1 - NATIVE_FP_TEACHER_RECALL)))
     blank = np.asarray(blank_pred)[blank_valid]
     flagged = blank >= theta if score_lut is None else (score_lut >= theta)[blank]
