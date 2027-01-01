@@ -190,6 +190,26 @@ def nieuwlaar_fp_control(ink_teacher_u8: np.ndarray, ink_valid: np.ndarray, ink_
                 blank_flagged_valid_frac=float((np.asarray(blank_pred)[blank_valid] >= theta).mean()))
 
 
+def _control_hist(score: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Count selected uint8 scores with bounded scratch space, including sparse masks."""
+    import cv2
+
+    counts = np.zeros(256, np.int64)
+    # Keep score and mask aligned even for strided views. Each block's float32 counts are exact.
+    chunks = np.nditer([score, mask], flags=["external_loop", "buffered"],
+                       op_flags=["readonly", "contig"], buffersize=1 << 20)
+    for values, keep in chunks:
+        mask = keep.view(np.uint8)
+        n = cv2.countNonZero(mask)
+        if not n:
+            continue
+        if n * 32 < keep.size:  # A small gather beats a masked histogram on sparse blocks.
+            values, mask = values[keep], None
+        hist = cv2.calcHist([values], [0], mask, [256], [0, 256])
+        counts += hist.ravel().astype(np.int64)
+    return counts
+
+
 def misregistration_auc(score: np.ndarray, ink: np.ndarray, noink: np.ndarray, valid: np.ndarray,
                         shift_px: int = 214) -> dict:
     """Nieuwlaar's control: classes shifted ~2 mm or rotated 90 degrees must collapse toward 0.5."""
@@ -202,7 +222,15 @@ def misregistration_auc(score: np.ndarray, ink: np.ndarray, noink: np.ndarray, v
     for name, tf in tfs.items():
         it = tf(ink) & valid
         nt = tf(noink) & valid & ~it
-        out[name] = auc_any(score[it], score[nt]) if it.sum() >= 1000 and nt.sum() >= 1000 else float("nan")
+        if (type(score) is np.ndarray and score.dtype == np.uint8 and score.shape == it.shape == nt.shape
+                and type(it) is np.ndarray and type(nt) is np.ndarray and it.dtype == nt.dtype == bool):
+            if np.count_nonzero(it) >= 1000 and np.count_nonzero(nt) >= 1000:
+                out[name] = auc_hist(_control_hist(score, it), _control_hist(score, nt))
+            else:
+                out[name] = float("nan")
+        else:
+            out[name] = auc_any(score[it], score[nt]) if it.sum() >= 1000 and nt.sum() >= 1000 else float("nan")
+        del it, nt  # Release both masks before transforming the next pair.
     vals = [v for v in out.values() if v == v]
     out["max"] = max(vals) if vals else float("nan")
     return out

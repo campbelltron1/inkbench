@@ -44,3 +44,49 @@ def test_native78_uses_histograms_for_auc_and_controls(monkeypatch, calibration)
     assert result["auc78_exact"]["per_segment"]["sample"] == expected
     assert result["auc78_exact"]["misreg_max"]["sample"] == controls["max"]
     assert blocks["auc78_exact"][0][1].stat() == expected
+
+
+def test_misregistration_counts_masked_scores_in_bounded_blocks(monkeypatch):
+    import cv2
+
+    rng = np.random.default_rng(23)
+    shape = (1027, 1031)
+    score = rng.integers(0, 9, shape, dtype=np.uint8)[:, ::-1]
+    ink = rng.random(shape) < 0.2
+    noink = rng.random(shape) < 0.5  # Overlaps count only towards ink.
+    valid = rng.random(shape) < 0.9
+    expected = M.misregistration_auc(score.astype(np.float32), ink, noink, valid)
+    calc_hist = cv2.calcHist
+    sizes = []
+
+    def record(images, channels, mask, *args):
+        if mask is not None:
+            assert mask.shape == images[0].shape
+        sizes.append(images[0].size)
+        return calc_hist(images, channels, mask, *args)
+
+    monkeypatch.setattr(cv2, "calcHist", record)
+    monkeypatch.setattr(M, "auc_any", lambda *args: pytest.fail("unexpected full-class gather"))
+    assert M.misregistration_auc(score, ink, noink, valid) == expected
+    assert max(sizes) <= 1 << 20
+    assert len(sizes) >= 3 * 2
+
+
+@pytest.mark.parametrize("n", [999, 1000])
+def test_misregistration_minimum_applies_after_excluding_ink(n):
+    score = np.zeros((50, 50), np.uint8)
+    score.flat[:1000] = 255
+    ink = score > 0
+    noink = np.arange(score.size).reshape(score.shape) < 1000 + n
+    result = M.misregistration_auc(score, ink, noink, np.ones_like(ink), shift_px=0)
+    if n == 999:
+        assert all(np.isnan(v) for v in result.values())
+    else:
+        assert result["shift_x"] == result["shift_y"] == result["max"] == 1.0
+
+
+def test_control_hist_counts_sparse_blocks_and_skips_empty_ones():
+    score = np.broadcast_to(np.arange(256, dtype=np.uint8), (8193, 256))
+    mask = np.zeros(score.shape, bool)
+    mask[4096:, ::97] = True
+    np.testing.assert_array_equal(M._control_hist(score, mask), np.bincount(score[mask], minlength=256))
