@@ -157,12 +157,17 @@ def score_human_map(bench: Benchmark, spec) -> tuple[dict, dict]:
     return res, blocks
 
 
-def _nieuwlaar_scores(q: np.ndarray, spec, *, for_auc: bool) -> np.ndarray:
-    """AUC needs only the ordering and ties. The false-positive threshold needs calibrated probabilities."""
+def _nieuwlaar_ranks(q: np.ndarray, spec) -> np.ndarray:
+    """AUC only needs the ordering and ties, including both flat tails of label smoothing."""
+    return np.clip(q, 64, 192) if spec.calibration == "label_smoothing_0.5" else q
+
+
+def _nieuwlaar_scores(q: np.ndarray, spec) -> tuple[np.ndarray, np.ndarray]:
+    """(scores as native_bench reads them, uint8 with the same ranking for the blocks): the ``(v - 64) / 128`` rescale
+    applies only to label-smoothed (villa-family) maps; probability maps are used as they are."""
     if spec.calibration == "label_smoothing_0.5":
-        # Clipping preserves both flat tails of clip((v - 64) / 128, 0, 1).
-        return np.clip(q, 64, 192) if for_auc else M.nieuwlaar_pred(q)
-    return q if for_auc else q.astype(np.float32) / 255.0
+        return M.nieuwlaar_pred(q), _nieuwlaar_ranks(q, spec)
+    return q.astype(np.float32) / 255.0, q
 
 
 def score_native78(bench: Benchmark, spec) -> tuple[dict, dict]:
@@ -177,7 +182,7 @@ def score_native78(bench: Benchmark, spec) -> tuple[dict, dict]:
             continue
         r = SegmentRefs(local_segment(seg))
         v = r.valid_max
-        qb = _nieuwlaar_scores(q, spec, for_auc=True)
+        qb = _nieuwlaar_ranks(q, spec)
         for proto in bench.protocols:
             route = proto.rpartition("_")[2]
             try:
@@ -249,8 +254,8 @@ def score_blank(bench: Benchmark, spec) -> tuple[dict, dict]:
             q47, q53 = _map(i47, spec), _map(i53, spec)
             if q47 is not None and q53 is not None:
                 t = np.rint(np.nan_to_num(r47.teacher("78kev", "compat"))).astype(np.uint8)
-                fp = M.nieuwlaar_fp_control(t, r47.valid_max, _nieuwlaar_scores(q47, spec, for_auc=False),
-                                            r53.valid_max, _nieuwlaar_scores(q53, spec, for_auc=False))
+                fp = M.nieuwlaar_fp_control(t, r47.valid_max, _nieuwlaar_scores(q47, spec)[0], r53.valid_max,
+                                            _nieuwlaar_scores(q53, spec)[0])
                 res["fa80_nieuwlaar"]["per_segment"]["w053"] = fp["blank_flagged_valid_frac"]
                 res["fa80_nieuwlaar"]["detail"] = fp
         except (LookupError, ValueError, FileNotFoundError) as e:
