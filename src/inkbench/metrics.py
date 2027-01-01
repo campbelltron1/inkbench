@@ -191,6 +191,39 @@ def _component_byte_histograms(labels: np.ndarray, pred: np.ndarray, keep: np.nd
     return hist[keep] if offsets is None else hist[1:]
 
 
+def _blank_flagged_fraction(pred: np.ndarray, valid: np.ndarray, theta: float, score_lut: Optional[np.ndarray]) -> float:
+    pred = np.asarray(pred)
+    block = 1 << 18
+    if not (score_lut is not None and np.shape(score_lut) == (256,) and pred.dtype == np.uint8
+            and pred.ndim == 2 and 0 < pred.shape[1] <= block and isinstance(valid, np.ndarray)
+            and valid.dtype == bool and valid.shape == pred.shape):
+        blank = pred[valid]
+        flagged = blank >= theta if score_lut is None else (score_lut >= theta)[blank]
+        return float(flagged.mean())
+
+    import cv2
+
+    # Blocks have unequal valid areas, so accumulate pixel counts before dividing.
+    flags = (score_lut >= theta).astype(np.uint8)
+    rows = block // pred.shape[1]
+    hits = total = 0
+    for start in range(0, len(pred), rows):
+        # OpenCV cannot represent every NumPy stride (e.g. broadcast columns).
+        mask = np.ascontiguousarray(valid[start:start + rows])
+        count = cv2.countNonZero(mask.view(np.uint8))
+        if not count:
+            continue
+        total += count
+        values = pred[start:start + rows]
+        if count * 256 < mask.size:  # Avoid mapping a whole block for a handful of valid pixels.
+            hits += cv2.countNonZero(cv2.LUT(values[mask], flags))
+        else:
+            flagged = cv2.LUT(np.ascontiguousarray(values), flags).view(bool)
+            flagged &= mask
+            hits += cv2.countNonZero(flagged.view(np.uint8))
+    return hits / total if total else float("nan")
+
+
 def nieuwlaar_fp_control(ink_teacher_u8: np.ndarray, ink_valid: np.ndarray, ink_pred: np.ndarray,
                          blank_valid: np.ndarray, blank_pred: np.ndarray, *,
                          score_lut: Optional[np.ndarray] = None) -> dict:
@@ -249,10 +282,8 @@ def nieuwlaar_fp_control(ink_teacher_u8: np.ndarray, ink_valid: np.ndarray, ink_
     comp = np.array([np.percentile(group, 100 * (1 - NATIVE_FP_RECALL_FRAC), overwrite_input=True)
                      for group in groups])
     theta = float(np.percentile(comp, 100 * (1 - NATIVE_FP_TEACHER_RECALL)))
-    blank = np.asarray(blank_pred)[blank_valid]
-    flagged = blank >= theta if score_lut is None else (score_lut >= theta)[blank]
     return dict(theta_star=theta, component_recall=float((comp >= theta).mean()), n_components=counts.size,
-                blank_flagged_valid_frac=float(flagged.mean()))
+                blank_flagged_valid_frac=_blank_flagged_fraction(blank_pred, blank_valid, theta, score_lut))
 
 
 def misregistration_auc(score: np.ndarray, ink: np.ndarray, noink: np.ndarray, valid: np.ndarray,

@@ -136,3 +136,52 @@ def test_fp_control_single_component_after_rejected_label(calibration):
     assert expected["n_components"] == 1
     assert lut[63] < expected["theta_star"] < lut[65]
     assert M.nieuwlaar_fp_control(teacher, valid, pred, bv, blank, score_lut=lut) == expected
+
+
+def test_fp_control_weights_valid_pixels_across_blank_blocks(monkeypatch):
+    import cv2
+
+    teacher = np.full((40, 40), 255, np.uint8)
+    ink = np.full_like(teacher, 128)
+    # Each full block spans 511 rows. The middle block is empty and the short tail has three valid pixels.
+    blank = np.zeros((1026, 513), np.uint8)[:, ::-1]
+    valid = np.zeros_like(blank, bool)[:, ::-1]
+    valid[:511] = True
+    valid[0, 0] = False
+    blank[:250] = 128
+    valid[-1, -3:] = True
+    blank[-1, -1] = 7
+    lut = np.arange(256, dtype=np.float32) / 255
+    lut[7] = lut[128]  # The threshold is inclusive, even for non-monotone tables.
+    expected = M.nieuwlaar_fp_control(teacher, teacher > 0, lut[ink], valid, lut[blank])
+    assert expected["blank_flagged_valid_frac"] == (250 * 513) / (511 * 513 + 2)
+
+    lookup = cv2.LUT
+    sizes = []
+
+    def bounded_lookup(values, table):
+        if table.dtype == np.uint8:
+            sizes.append(values.size)
+        return lookup(values, table)
+
+    monkeypatch.setattr(cv2, "LUT", bounded_lookup)
+    assert M.nieuwlaar_fp_control(teacher, teacher > 0, ink, valid, blank, score_lut=lut) == expected
+    assert len(sizes) > 1 and 0 < min(sizes) <= max(sizes) <= 1 << 18
+    valid[:] = False
+    result = M.nieuwlaar_fp_control(teacher, teacher > 0, ink, valid, blank, score_lut=lut)
+    assert np.isnan(result["blank_flagged_valid_frac"])
+
+
+def test_fp_control_broadcast_blank_column():
+    # Exercise zero row strides on the prediction and the mask independently.
+    teacher = np.full((40, 40), 255, np.uint8)
+    ink = np.full_like(teacher, 128)
+    lut = np.arange(256, dtype=np.float32) / 255
+    data = np.zeros((7, 1), np.uint8)
+    data[0] = 128
+    mask = data > 0
+    blank = np.broadcast_to(data[:1], data.shape)
+    valid = np.broadcast_to(mask[:1], mask.shape)
+    for q, v in ((blank, np.ones_like(mask)), (np.full_like(data, 128), valid)):
+        result = M.nieuwlaar_fp_control(teacher, teacher > 0, ink, v, q, score_lut=lut)
+        assert result["blank_flagged_valid_frac"] == 1.0
