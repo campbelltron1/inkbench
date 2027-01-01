@@ -182,11 +182,13 @@ def score_native78(bench: Benchmark, spec) -> tuple[dict, dict]:
 
     res = {p: {"per_segment": {}, "misreg_max": {}, "notes": []} for p in bench.protocols}
     blocks = {p: [] for p in bench.protocols}
-    for seg in bench.segs:
+
+    # Scope the prediction and cached validity mask to one segment, including skipped protocols.
+    def score_segment(seg) -> None:
         inp = _input(bench, seg)
         q = _map(inp, spec)
         if q is None:
-            continue
+            return
         r = SegmentRefs(local_segment(seg))
         v = r.valid_max
         p, qb = _nieuwlaar_scores(q, spec)
@@ -205,6 +207,10 @@ def score_native78(bench: Benchmark, spec) -> tuple[dict, dict]:
             res[proto]["per_segment"][seg.tag] = M.auc_nieuwlaar(ink, noink, p)
             res[proto]["misreg_max"][seg.tag] = M.misregistration_auc(p, ink, noink, v)["max"]
             blocks[proto].append((seg.tag, auc_blocks(qb, ink, noink)))
+            del t8, ink, noink
+
+    for seg in bench.segs:
+        score_segment(seg)
     return res, blocks
 
 
