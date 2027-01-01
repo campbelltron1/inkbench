@@ -65,3 +65,19 @@ def test_fp_control_counts_across_label_blocks(monkeypatch):
     monkeypatch.setattr(np, "bincount", bounded_count)
     assert M.nieuwlaar_fp_control(teacher, valid, pred, np.ones_like(blank, bool), blank) == dict(
         theta_star=0.75, component_recall=1., n_components=1, blank_flagged_valid_frac=0.5)
+
+
+def test_blank_teacher_rounds_in_blocks_without_clipping(monkeypatch):
+    # A reversed, read-only canvas with a partial final block.
+    teacher = np.zeros((1025, 1024), np.float32)[:, ::-1]
+    teacher[-2:, :8] = [np.nan, -1.5, 0.5, 1.5, 2.5, 254.5, 255.5, 257]
+    teacher.flags.writeable = False
+    expected = np.rint(np.nan_to_num(teacher)).astype(np.uint8)
+    original = np.nan_to_num
+
+    def check_size(block):
+        assert block.size <= 1 << 20
+        return original(block)
+
+    monkeypatch.setattr(np, "nan_to_num", check_size)
+    np.testing.assert_array_equal(score._blank_teacher_u8(teacher), expected, strict=True)
