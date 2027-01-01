@@ -104,9 +104,11 @@ def auc_nieuwlaar(ink: np.ndarray, noink: np.ndarray, score: np.ndarray, max_n: 
     sel = ink | noink
     y = ink[sel].ravel()
     s = np.asarray(score)[sel].ravel()
+    del sel
     if y.size > max_n:
         idx = np.random.default_rng(seed).choice(y.size, size=max_n, replace=False)
         y, s = y[idx], s[idx]
+        del idx  # The 20 M-pixel draw alone uses 160 MB of indices.
     return auc_any(s[y], s[~y])
 
 
