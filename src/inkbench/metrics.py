@@ -218,8 +218,9 @@ def nieuwlaar_fp_control(ink_teacher_u8: np.ndarray, ink_valid: np.ndarray, ink_
 
     pred = np.asarray(ink_pred, dtype=np.float32 if score_lut is None else None).ravel()
     hist = None
-    if (score_lut is not None and np.shape(score_lut) == (256,) and pred.dtype == np.uint8
-            and pred.size == labels.size and counts.size > 1):
+    byte_scores = (score_lut is not None and np.shape(score_lut) == (256,)
+                   and pred.dtype == np.uint8 and pred.size == labels.size)
+    if byte_scores and counts.size > 1:
         hist = _component_byte_histograms(labels, pred, keep, counts, block)
     if hist is not None:
         del pred, labels
@@ -228,7 +229,8 @@ def nieuwlaar_fp_control(ink_teacher_u8: np.ndarray, ink_valid: np.ndarray, ink_
         groups = (np.repeat(lut, row) for row in hist)
     else:
         # Group only qualifying pixels in label order. Boolean indexing gives us a private copy to partition.
-        mask = keep[labels]
+        # With one qualifying label, compare directly instead of looking up every pixel.
+        mask = labels == int(keep.argmax()) if counts.size == 1 else keep[labels]
         scores = pred[mask]
         del pred
         if counts.size > 1:
@@ -237,7 +239,12 @@ def nieuwlaar_fp_control(ink_teacher_u8: np.ndarray, ink_valid: np.ndarray, ink_
         del labels, mask
         if score_lut is not None:
             # Keep byte scores through the sort, then calibrate before percentile interpolation.
-            scores = np.asarray(score_lut, np.float32)[scores]
+            lut = np.asarray(score_lut, np.float32)
+            # OpenCV can map the selected bytes directly. Its flat input length must fit a signed int.
+            if byte_scores and counts.size == 1 and scores.size < 1 << 31:
+                scores = cv2.LUT(scores, lut).ravel()
+            else:
+                scores = lut[scores]
         groups = np.split(scores, np.cumsum(counts[:-1]))
     comp = np.array([np.percentile(group, 100 * (1 - NATIVE_FP_RECALL_FRAC), overwrite_input=True)
                      for group in groups])

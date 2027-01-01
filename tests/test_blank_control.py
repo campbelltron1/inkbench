@@ -114,3 +114,25 @@ def test_fp_control_groups_dense_bytes_without_sorting_pixels(monkeypatch, calib
 
     monkeypatch.setattr(np, "argsort", small_sort)
     assert M.nieuwlaar_fp_control(teacher, valid, pred, bv, blank, score_lut=lut) == expected
+
+
+@pytest.mark.parametrize("calibration", ["label_smoothing_0.5", "probability"])
+def test_fp_control_single_component_after_rejected_label(calibration):
+    # A 1596-pixel label precedes the one kept component, which has a hole in the valid area.
+    teacher = np.full((1051, 1042), 255, np.uint8)
+    teacher[:, :42] = 0
+    teacher[:40, :40] = 255
+    teacher[0, :4] = 0
+    valid = np.ones_like(teacher, bool)
+    valid[500:525, 500:540] = False
+    pred = np.full_like(teacher, 63)[:, ::-1]
+    pred[:, :42] = 255
+    pred[:105, 42:] = 65  # Exactly 10% of 1,050,000 pixels. P90 crosses the clipping point.
+    blank = np.arange(256, dtype=np.uint8).reshape(8, 32)
+    bv = np.ones_like(blank, bool)
+    lut = np.arange(256, dtype=np.uint8)
+    lut = M.nieuwlaar_pred(lut) if calibration == "label_smoothing_0.5" else lut.astype(np.float32) / 255
+    expected = M.nieuwlaar_fp_control(teacher, valid, lut[pred], bv, lut[blank])
+    assert expected["n_components"] == 1
+    assert lut[63] < expected["theta_star"] < lut[65]
+    assert M.nieuwlaar_fp_control(teacher, valid, pred, bv, blank, score_lut=lut) == expected
