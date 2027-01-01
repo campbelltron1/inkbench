@@ -185,3 +185,43 @@ def test_fp_control_broadcast_blank_column():
     for q, v in ((blank, np.ones_like(mask)), (np.full_like(data, 128), valid)):
         result = M.nieuwlaar_fp_control(teacher, teacher > 0, ink, v, q, score_lut=lut)
         assert result["blank_flagged_valid_frac"] == 1.0
+
+
+def test_fp_control_only_builds_the_high_class(monkeypatch):
+    # P85 exceeds the floor. The invalid high column splits the two qualifying components.
+    teacher = np.full((40, 121), 200, np.uint8)
+    teacher[:, :81] = 240
+    teacher[:, -1] = 0
+    valid = np.arange(121) != 40
+    pred = np.full(teacher.shape, 0.75, np.float32)
+    pred[:, 81:] = 1
+    blank = np.array([[0.5, 0.75]], np.float32)
+    teacher.flags.writeable = valid.flags.writeable = False
+
+    def unused(*args):
+        pytest.fail("the blank control does not need the no-ink mask")
+
+    monkeypatch.setattr(M, "native78_classes", unused)
+    assert M.nieuwlaar_fp_control(teacher, valid, pred, np.ones_like(blank, bool), blank) == dict(
+        theta_star=0.75, component_recall=1., n_components=2, blank_flagged_valid_frac=0.5)
+
+
+@pytest.mark.parametrize("pixels", [0, 1596, 1597, 1600])
+def test_fp_control_skips_label_histogram_with_at_most_one_foreground_label(monkeypatch, pixels):
+    teacher = np.zeros((40, 40), np.uint8)
+    teacher.flat[:pixels] = 255
+    valid = np.ones_like(teacher, bool)
+    scores = np.full(teacher.shape, 0.5, np.float32)
+    bincount = np.bincount
+
+    def no_label_counts(values, **kwargs):
+        assert values.dtype != np.int32
+        return bincount(values, **kwargs)
+
+    monkeypatch.setattr(np, "bincount", no_label_counts)
+    result = M.nieuwlaar_fp_control(teacher, valid, scores, valid, scores)
+    if pixels < 1597:
+        assert result["n_components"] == 0
+        assert np.isnan(result["theta_star"])
+    else:
+        assert result == dict(theta_star=0.5, component_recall=1., n_components=1, blank_flagged_valid_frac=1.)

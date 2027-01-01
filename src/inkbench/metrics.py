@@ -232,16 +232,27 @@ def nieuwlaar_fp_control(ink_teacher_u8: np.ndarray, ink_valid: np.ndarray, ink_
     With score_lut, both predictions are uint8 indices into the same table of calibrated probabilities."""
     import cv2
 
-    ink, _, _, _ = native78_classes(ink_teacher_u8, ink_valid)
-    n_lab, labels = cv2.connectedComponents(ink.astype(np.uint8), connectivity=8)
+    # hi >= 128 already excludes zero. Only the high class is needed here.
+    _, hi = native78_thresholds(ink_teacher_u8, ink_valid)
+    ink = (ink_teacher_u8 >= hi) & ink_valid
+    # OpenCV accepts the Boolean mask's bytes directly (any nonzero value is foreground).
+    ink = ink.view(np.uint8) if ink.dtype == bool else ink.astype(np.uint8)
+    n_lab, labels = cv2.connectedComponents(ink, connectivity=8)
     del ink
-    # bincount widens int32 labels to native integers. Bound that copy, keeping each
-    # block at least as large as the histogram so summing the blocks stays linear.
     labels = labels.ravel()
     block = max(1 << 20, n_lab)
-    sizes = np.bincount(labels[:block], minlength=n_lab)
-    for start in range(block, labels.size, block):
-        sizes += np.bincount(labels[start:start + block], minlength=n_lab)
+    # OpenCV includes the background. With only one foreground label, every nonzero pixel belongs to it.
+    if n_lab == 1:
+        sizes = np.array([labels.size])
+    elif n_lab == 2:
+        count = np.count_nonzero(labels)
+        sizes = np.array([labels.size - count, count])
+    else:
+        # bincount widens int32 labels to native integers. Bound that copy, keeping each
+        # block at least as large as the histogram so summing the blocks stays linear.
+        sizes = np.bincount(labels[:block], minlength=n_lab)
+        for start in range(block, labels.size, block):
+            sizes += np.bincount(labels[start:start + block], minlength=n_lab)
     keep = sizes >= NATIVE_FP_COMP_MIN_PX
     keep[0] = False  # background
     counts = sizes[keep]
