@@ -42,3 +42,26 @@ def test_blank_calibrates_only_a_byte_table(monkeypatch, calibration):
     bench = SimpleNamespace(protocols=("fa80_nieuwlaar",))
     result, _ = score.score_blank(bench, SimpleNamespace(calibration=calibration))
     assert result["fa80_nieuwlaar"]["detail"] == expected
+
+
+def test_fp_control_counts_across_label_blocks(monkeypatch):
+    # Both components straddle the first 2**20 pixels. Only the 1597-pixel one qualifies.
+    teacher = np.zeros((1044, 1024), np.uint8)
+    teacher[-40:, :40] = 255
+    teacher[-40:, 50:90] = 255
+    teacher[-40, :3] = 0
+    teacher[-40, 50:54] = 0
+    valid = np.ones_like(teacher, bool)
+    pred = np.zeros(teacher.shape, np.float32)
+    pred[:, :40] = 0.75
+    blank = np.array([[0.5, 0.75]])
+    bincount = np.bincount
+
+    def bounded_count(values, **kwargs):
+        if values.dtype == np.int32:
+            assert values.size <= 1 << 20
+        return bincount(values, **kwargs)
+
+    monkeypatch.setattr(np, "bincount", bounded_count)
+    assert M.nieuwlaar_fp_control(teacher, valid, pred, np.ones_like(blank, bool), blank) == dict(
+        theta_star=0.75, component_recall=1., n_components=1, blank_flagged_valid_frac=0.5)

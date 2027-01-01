@@ -174,8 +174,15 @@ def nieuwlaar_fp_control(ink_teacher_u8: np.ndarray, ink_valid: np.ndarray, ink_
     import cv2
 
     ink, _, _, _ = native78_classes(ink_teacher_u8, ink_valid)
-    n_lab, cc = cv2.connectedComponents(ink.astype(np.uint8), connectivity=8)
-    sizes = np.bincount(cc.ravel(), minlength=n_lab)
+    n_lab, labels = cv2.connectedComponents(ink.astype(np.uint8), connectivity=8)
+    del ink
+    # bincount widens int32 labels to native integers. Bound that copy, keeping each
+    # block at least as large as the histogram so summing the blocks stays linear.
+    labels = labels.ravel()
+    block = max(1 << 20, n_lab)
+    sizes = np.bincount(labels[:block], minlength=n_lab)
+    for start in range(block, labels.size, block):
+        sizes += np.bincount(labels[start:start + block], minlength=n_lab)
     keep = sizes >= NATIVE_FP_COMP_MIN_PX
     keep[0] = False  # background
     counts = sizes[keep]
@@ -184,14 +191,15 @@ def nieuwlaar_fp_control(ink_teacher_u8: np.ndarray, ink_valid: np.ndarray, ink_
                     blank_flagged_valid_frac=float("nan"))
 
     # Group only qualifying pixels in label order. Boolean indexing gives us a private copy to partition.
-    mask = keep[cc.ravel()]
-    if score_lut is None:
-        scores = np.asarray(ink_pred, np.float32).ravel()[mask]
-    else:
-        # Calibrate before interpolation, but only for pixels that contribute to the threshold.
-        scores = np.asarray(score_lut, np.float32)[ink_pred.ravel()[mask]]
+    mask = keep[labels]
+    scores = np.asarray(ink_pred, dtype=np.float32 if score_lut is None else None).ravel()[mask]
     if counts.size > 1:
-        scores = scores[np.argsort(cc.ravel()[mask], kind="stable")]
+        labels = labels[mask]  # release the full label map before sorting
+        scores = scores[np.argsort(labels, kind="stable")]
+    del labels, mask
+    if score_lut is not None:
+        # Keep byte scores through the sort, then calibrate before percentile interpolation.
+        scores = np.asarray(score_lut, np.float32)[scores]
     comp = np.array([np.percentile(group, 100 * (1 - NATIVE_FP_RECALL_FRAC), overwrite_input=True)
                      for group in np.split(scores, np.cumsum(counts[:-1]))])
     theta = float(np.percentile(comp, 100 * (1 - NATIVE_FP_TEACHER_RECALL)))
