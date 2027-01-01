@@ -85,8 +85,24 @@ def test_misregistration_minimum_applies_after_excluding_ink(n):
         assert result["shift_x"] == result["shift_y"] == result["max"] == 1.0
 
 
-def test_control_hist_counts_sparse_blocks_and_skips_empty_ones():
+def test_masked_hist_counts_sparse_blocks_and_skips_empty_ones():
     score = np.broadcast_to(np.arange(256, dtype=np.uint8), (8193, 256))
     mask = np.zeros(score.shape, bool)
     mask[4096:, ::97] = True
-    np.testing.assert_array_equal(M._control_hist(score, mask), np.bincount(score[mask], minlength=256))
+    np.testing.assert_array_equal(M._masked_hist(score, mask), np.bincount(score[mask], minlength=256))
+
+
+def test_nieuwlaar_counts_unsampled_union_without_gathering_scores(monkeypatch):
+    # Three positives (including both overlaps), two negatives and one unlabelled pixel.
+    score = np.array([[7, 2, 8], [7, 1, 5]], np.uint8)[:, ::-1]
+    ink = np.array([[1, 0, 0], [1, 0, 1]], bool)
+    noink = np.array([[1, 1, 0], [0, 1, 1]], bool)
+    score.flags.writeable = ink.flags.writeable = noink.flags.writeable = False
+    expected = M.auc_rank(score[ink], score[noink & ~ink])
+    monkeypatch.setattr(M, "auc_any", lambda *args: pytest.fail("unexpected full-class gather"))
+    assert M.auc_nieuwlaar(ink, noink, score, max_n=5) == expected
+
+
+def test_nieuwlaar_empty_image():
+    mask = np.empty((0, 3), bool)
+    assert np.isnan(M.auc_nieuwlaar(mask, mask, np.empty(mask.shape, np.uint8)))

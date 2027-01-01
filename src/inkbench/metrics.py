@@ -102,6 +102,11 @@ def auc_nieuwlaar(ink: np.ndarray, noink: np.ndarray, score: np.ndarray, max_n: 
     """``native_bench.roc_auc(ink[sel], p[sel])`` with ``sel = ink | noink``: tie-aware ranks, the selection (row-major
     order) subsampled to 20 M pixels with seed 20260803 when larger."""
     sel = ink | noink
+    if _can_use_masked_hist(score, ink, noink) and (score.size <= max_n or np.count_nonzero(sel) <= max_n):
+        # Every ink pixel is selected. Reuse the union for negatives so overlaps count only as ink.
+        np.logical_xor(sel, ink, out=sel)
+        return auc_hist(_masked_hist(score, ink), _masked_hist(score, sel))
+
     y = ink[sel].ravel()
     s = np.asarray(score)[sel].ravel()
     del sel
@@ -190,7 +195,13 @@ def nieuwlaar_fp_control(ink_teacher_u8: np.ndarray, ink_valid: np.ndarray, ink_
                 blank_flagged_valid_frac=float((np.asarray(blank_pred)[blank_valid] >= theta).mean()))
 
 
-def _control_hist(score: np.ndarray, mask: np.ndarray) -> np.ndarray:
+def _can_use_masked_hist(score: np.ndarray, ink: np.ndarray, noink: np.ndarray) -> bool:
+    return (type(score) is np.ndarray and score.dtype == np.uint8 and score.ndim > 0 and score.size > 0
+            and type(ink) is np.ndarray and type(noink) is np.ndarray and ink.dtype == noink.dtype == bool
+            and score.shape == ink.shape == noink.shape)
+
+
+def _masked_hist(score: np.ndarray, mask: np.ndarray) -> np.ndarray:
     """Count selected uint8 scores with bounded scratch space, including sparse masks."""
     import cv2
 
@@ -222,10 +233,9 @@ def misregistration_auc(score: np.ndarray, ink: np.ndarray, noink: np.ndarray, v
     for name, tf in tfs.items():
         it = tf(ink) & valid
         nt = tf(noink) & valid & ~it
-        if (type(score) is np.ndarray and score.dtype == np.uint8 and score.shape == it.shape == nt.shape
-                and type(it) is np.ndarray and type(nt) is np.ndarray and it.dtype == nt.dtype == bool):
+        if _can_use_masked_hist(score, it, nt):
             if np.count_nonzero(it) >= 1000 and np.count_nonzero(nt) >= 1000:
-                out[name] = auc_hist(_control_hist(score, it), _control_hist(score, nt))
+                out[name] = auc_hist(_masked_hist(score, it), _masked_hist(score, nt))
             else:
                 out[name] = float("nan")
         else:
