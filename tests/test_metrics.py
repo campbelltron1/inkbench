@@ -51,6 +51,28 @@ def test_hp_correlation_matches_numpy_on_strided_inputs():
     assert np.isnan(M._r(np.full_like(a, np.nan), b))
 
 
+def test_masked_r_matches_gathered_vectors():
+    rng = np.random.default_rng(20)
+    a = rng.random((379, 31), dtype=np.float32)[::-1]
+    b = rng.random((31, 379), dtype=np.float32).T
+    a.flags.writeable = b.flags.writeable = False
+    mask = np.ones_like(a, bool)
+    mask[128:256] = False
+    mask[256:] = a[256:] > 0.4
+    for shift in (0, 150, 300, -300):
+        overlap = mask & np.roll(mask, shift, axis=0)
+        expected = M._r(a[overlap], np.roll(b, shift, axis=0)[overlap])
+        assert M._masked_r(a, b, overlap, shift) == expected
+
+    # Shorter than a shift, with exactly the minimum number of pairs.
+    mask = np.ones((40, 25), bool)
+    x, y = a[:40, :25], b[:40, :25]
+    assert M._masked_r(x, y, mask, -300) == M._r(x[mask], np.roll(y, -300, axis=0)[mask])
+    mask[0, 0] = False
+    assert np.isnan(M._masked_r(x, y, mask))
+    assert np.isnan(M._masked_r(x[:0], y[:0], mask[:0], 150))
+
+
 def test_hp_score_masked_shift_controls():
     rng = np.random.default_rng(19)
     key = rng.random((720, 160), dtype=np.float32)
