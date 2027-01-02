@@ -79,16 +79,26 @@ def parse(text: str) -> tuple[str, list[str]]:
 
 def stretch_z(m: np.ndarray, valid: np.ndarray) -> np.ndarray:
     """One member: p1/p99.5 stretch over the valid pixels, clipped to [0, 1], then z-scored over the valid pixels."""
-    s = m.astype(np.float64)
-    # Boolean indexing gives percentile a private copy. Keep 8-bit samples compact during partitioning.
-    source = m if m.dtype == np.uint8 else s
-    lo, hi = np.percentile(source[valid], [1.0, 99.5], overwrite_input=True)
+    return _stretch_z(m, valid, compact=False)
+
+
+def _stretch_z(m: np.ndarray, valid: np.ndarray, *, compact: bool) -> np.ndarray:
+    # Copy in pixel order before percentile partitions the private sample.
+    sample = m[valid]
+    if sample.dtype != np.uint8:
+        sample = sample.astype(np.float64, copy=False)
+    s = (sample if compact else m).astype(np.float64)
+    lo, hi = np.percentile(sample, [1.0, 99.5], overwrite_input=True)
+    del sample
     s -= lo
     s /= max(hi - lo, 1e-9)
     np.clip(s, 0.0, 1.0, out=s)
-    sv = s[valid]
-    s -= sv.mean()
-    s /= max(sv.std(), 1e-9)
+    sv = s if compact else s[valid]
+    # In the compact case sv aliases s, so measure both before centering.
+    mean = sv.mean()
+    scale = max(sv.std(), 1e-9)
+    s -= mean
+    s /= scale
     return s
 
 
@@ -98,16 +108,20 @@ def combine(maps: Sequence[np.ndarray], min_valid: int = MIN_VALID_PX) -> Option
     valid = np.zeros(maps[0].shape, bool)
     for m in maps:
         valid |= m > 0
-    if valid.sum() < min_valid:
+    count = np.count_nonzero(valid)
+    if count < min_valid:
         return None
-    # Accumulate in member order without stacking a float64 map per reader.
-    z = np.zeros(valid.shape, np.float64)
+    # Every member uses the same union mask, including zeros covered by another reader.
+    z = np.zeros(count, np.float64)
     for m in maps:
-        z += stretch_z(m, valid)
+        z += _stretch_z(m, valid, compact=True)
     z /= len(maps)
-    zv = z[valid]
-    out = np.zeros(z.shape, np.float32)
-    out[valid] = ((zv - zv.min()) / max(zv.max() - zv.min(), 1e-9)).astype(np.float32)
+    low = z.min()
+    scale = max(z.max() - low, 1e-9)
+    z -= low
+    z /= scale
+    out = np.zeros(valid.shape, np.float32)
+    out[valid] = z
     return out
 
 

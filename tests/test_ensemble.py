@@ -78,3 +78,17 @@ def test_combine_matches_stacked_mean_on_read_only_views(dtype):
 def test_combine_constant_maps():
     a = np.full((40, 25), 7, np.uint8)
     np.testing.assert_array_equal(E.combine([a, a]), np.zeros(a.shape, np.float32), strict=True)
+
+
+def test_combine_preserves_pixel_order_on_disjoint_maps():
+    a = np.array([[0, 255, 0, 31], [17, 0, 0, 0]], np.uint8).T
+    b = np.array([[512, 0, 0, 0], [0, 19, 0, 800]], np.uint16).T
+    before = a.copy(), b.copy()
+    valid = (a > 0) | (b > 0)
+    z = (E.stretch_z(a, valid)[valid] + E.stretch_z(b, valid)[valid]) / 2
+    expected = np.zeros(valid.shape, np.float32)
+    expected[valid] = (z - z.min()) / (z.max() - z.min())
+
+    np.testing.assert_array_equal(E.combine([a, b], min_valid=6), expected, strict=True)
+    np.testing.assert_array_equal(a, before[0])
+    np.testing.assert_array_equal(b, before[1])
